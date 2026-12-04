@@ -6,8 +6,6 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const destination = resolve(process.argv[2] ?? join(root, 'dist-runtime'));
 const runtimePackages = [
-  { dir: 'ndk', build: true },
-  { dir: 'ndk-cache', build: true },
   { dir: 'identity' },
   { dir: 'profile-events', build: true },
   { dir: 'hashtree-app' },

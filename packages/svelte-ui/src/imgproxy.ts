@@ -32,11 +32,38 @@ export const DEFAULT_IMGPROXY_SETTINGS: ImgProxySettings = {
 
 export type ImgProxySettingsInput = Partial<ImgProxySettings> | null | undefined;
 
+const textEncoder = new TextEncoder();
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+const saltBytesCache = new Map<string, Uint8Array<ArrayBuffer>>();
+const signedUrlCache = new Map<string, string>();
+const MAX_KEY_CACHE_SIZE = 8;
+const MAX_SIGNED_URL_CACHE_SIZE = 512;
+const HEX_BYTES_PATTERN = /^(?:[0-9a-f]{2})+$/i;
+
+function normalizeProxyBaseUrl(value: unknown): string {
+  const raw = readText(value);
+  if (!raw) return DEFAULT_IMGPROXY_CONFIG.url;
+  try {
+    const parsed = new URL(raw);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      return DEFAULT_IMGPROXY_CONFIG.url;
+    }
+    return raw.replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_IMGPROXY_CONFIG.url;
+  }
+}
+
+function normalizeHexSecret(value: unknown, fallback: string): string {
+  const raw = readText(value);
+  return HEX_BYTES_PATTERN.test(raw) ? raw : fallback;
+}
+
 export function normalizeImgProxySettings(input: ImgProxySettingsInput = null): ImgProxySettings {
   return {
-    url: readText(input?.url) || DEFAULT_IMGPROXY_CONFIG.url,
-    key: readText(input?.key) || DEFAULT_IMGPROXY_CONFIG.key,
-    salt: readText(input?.salt) || DEFAULT_IMGPROXY_CONFIG.salt,
+    url: normalizeProxyBaseUrl(input?.url),
+    key: normalizeHexSecret(input?.key, DEFAULT_IMGPROXY_CONFIG.key),
+    salt: normalizeHexSecret(input?.salt, DEFAULT_IMGPROXY_CONFIG.salt),
     enabled: typeof input?.enabled === 'boolean' ? input.enabled : DEFAULT_IMGPROXY_SETTINGS.enabled,
     fallbackToOriginal: typeof input?.fallbackToOriginal === 'boolean'
       ? input.fallbackToOriginal
@@ -48,11 +75,11 @@ export function loadImgProxySettings(
   storage: Pick<Storage, 'getItem'> | null | undefined = defaultStorage(),
   key = IMGPROXY_SETTINGS_STORAGE_KEY,
 ): ImgProxySettings {
-  if (!storage) return DEFAULT_IMGPROXY_SETTINGS;
+  if (!storage) return { ...DEFAULT_IMGPROXY_SETTINGS };
   try {
     return normalizeImgProxySettings(JSON.parse(storage.getItem(key) || 'null') as ImgProxySettingsInput);
   } catch {
-    return DEFAULT_IMGPROXY_SETTINGS;
+    return { ...DEFAULT_IMGPROXY_SETTINGS };
   }
 }
 
@@ -71,9 +98,9 @@ export async function resolveImgProxyUrl(
   options: ImgProxyOptions = {},
   settings: ImgProxySettingsInput | false = null,
 ): Promise<string> {
-  if (settings === false) return originalSrc;
+  if (settings === false) return sanitizePassThroughUrl(originalSrc);
   const proxySettings = normalizeImgProxySettings(settings ?? loadImgProxySettings());
-  if (!proxySettings.enabled) return originalSrc;
+  if (!proxySettings.enabled) return sanitizePassThroughUrl(originalSrc);
   return generateProxyUrl(originalSrc, options, proxySettings);
 }
 
@@ -83,25 +110,77 @@ export async function generateProxyUrl(
   config: ImgProxyConfig = DEFAULT_IMGPROXY_CONFIG,
 ): Promise<string> {
   const src = originalSrc.trim();
-  if (!src || shouldSkipProxy(src, config)) return originalSrc;
+  if (!src) return '';
 
+  // Allow relative same-origin paths, but reject protocol-relative '//attacker.example/...'
+  if (src.startsWith('/')) {
+    return src.startsWith('//') ? '' : src;
+  }
+
+  const lower = src.toLowerCase();
+  if (lower.startsWith('data:image/') || lower.startsWith('blob:')) {
+    return src;
+  }
+
+  let parsedSrc: URL;
+  let parsedProxy: URL;
   try {
-    new URL(src);
+    parsedSrc = new URL(src);
+    parsedProxy = new URL(normalizeProxyBaseUrl(config.url));
   } catch {
-    return originalSrc;
+    return '';
+  }
+
+  if (parsedSrc.protocol !== 'https:' && parsedSrc.protocol !== 'http:') {
+    return '';
+  }
+
+  // Already routed through the configured imgproxy origin + base path.
+  const proxyBasePath = parsedProxy.pathname.replace(/\/+$/, '');
+  if (
+    parsedSrc.origin === parsedProxy.origin
+    && (proxyBasePath === '' || parsedSrc.pathname === proxyBasePath || parsedSrc.pathname.startsWith(`${proxyBasePath}/`))
+  ) {
+    return src;
   }
 
   try {
-    const encodedUrl = urlSafeBase64(new TextEncoder().encode(src));
-    const path = `/${buildImgProxyOptions(options).join('/')}/${encodedUrl}`;
+    const proxyBase = `${parsedProxy.origin}${proxyBasePath}`;
+    const optsPart = buildImgProxyOptions(options).join('/');
+    const cacheKey = `${proxyBase}\0${config.key}\0${config.salt}\0${optsPart}\0${src}`;
+    const cached = signedUrlCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const encodedUrl = urlSafeBase64(textEncoder.encode(src));
+    const path = `/${optsPart}/${encodedUrl}`;
     const signature = await signUrl(path, config.key, config.salt);
-    return `${config.url.replace(/\/$/, '')}/${signature}${path}`;
+    const result = `${proxyBase}/${signature}${path}`;
+    if (signedUrlCache.size >= MAX_SIGNED_URL_CACHE_SIZE) {
+      const oldest = signedUrlCache.keys().next().value;
+      if (oldest !== undefined) signedUrlCache.delete(oldest);
+    }
+    signedUrlCache.set(cacheKey, result);
+    return result;
   } catch {
-    return originalSrc;
+    return '';
   }
 }
 
 export const generateImgProxyUrl = generateProxyUrl;
+
+function sanitizePassThroughUrl(originalSrc: string): string {
+  const src = originalSrc.trim();
+  if (!src) return '';
+  if (src.startsWith('/')) return src.startsWith('//') ? '' : src;
+  const lower = src.toLowerCase();
+  if (lower.startsWith('data:image/') || lower.startsWith('blob:')) return src;
+  try {
+    const parsed = new URL(src);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? originalSrc : '';
+  } catch {
+    return '';
+  }
+}
 
 function buildImgProxyOptions(options: ImgProxyOptions): string[] {
   const opts: string[] = [];
@@ -115,32 +194,62 @@ function buildImgProxyOptions(options: ImgProxyOptions): string[] {
   return opts;
 }
 
-function shouldSkipProxy(src: string, config: ImgProxyConfig): boolean {
-  return src.startsWith(config.url)
-    || src.startsWith('data:')
-    || src.startsWith('blob:')
-    || src.startsWith('/');
+function getHmacKey(keyHex: string): Promise<CryptoKey> {
+  let cached = hmacKeyCache.get(keyHex);
+  if (!cached) {
+    cached = crypto.subtle.importKey(
+      'raw',
+      hexToBytes(keyHex),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    ).catch((error) => {
+      hmacKeyCache.delete(keyHex);
+      throw error;
+    });
+    if (hmacKeyCache.size >= MAX_KEY_CACHE_SIZE) {
+      const oldest = hmacKeyCache.keys().next().value;
+      if (oldest !== undefined) hmacKeyCache.delete(oldest);
+    }
+    hmacKeyCache.set(keyHex, cached);
+  }
+  return cached;
+}
+
+function getSaltBytes(saltHex: string): Uint8Array<ArrayBuffer> {
+  let cached = saltBytesCache.get(saltHex);
+  if (!cached) {
+    cached = hexToBytes(saltHex);
+    if (saltBytesCache.size >= MAX_KEY_CACHE_SIZE) {
+      const oldest = saltBytesCache.keys().next().value;
+      if (oldest !== undefined) saltBytesCache.delete(oldest);
+    }
+    saltBytesCache.set(saltHex, cached);
+  }
+  return cached;
 }
 
 async function signUrl(path: string, key: string, salt: string): Promise<string> {
-  const data = concatBytes(hexToBytes(salt), new TextEncoder().encode(path));
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    hexToBytes(key),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
+  const saltBytes = getSaltBytes(salt);
+  const pathBytes = textEncoder.encode(path);
+  const data = concatBytes(saltBytes, pathBytes);
+  const cryptoKey = await getHmacKey(key);
   const signature = await crypto.subtle.sign('HMAC', cryptoKey, data);
   return urlSafeBase64(new Uint8Array(signature));
 }
 
 function urlSafeBase64(bytes: Uint8Array): string {
-  const binary = Array.from(bytes, (byte) => String.fromCodePoint(byte)).join('');
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
   return btoa(binary).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+  if (!HEX_BYTES_PATTERN.test(hex)) {
+    throw new Error('Invalid hex string');
+  }
   const bytes = new Uint8Array(new ArrayBuffer(hex.length / 2));
   for (let index = 0; index < bytes.length; index += 1) {
     bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);

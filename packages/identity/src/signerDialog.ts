@@ -18,8 +18,12 @@ function signerDialog(title: string) {
 }
 
 function approvalLink(url: string) {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error('Invalid signer approval URL');
+  }
   const link = document.createElement('a');
-  link.href = url;
+  link.href = parsed.href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.textContent = 'Open signer to approve';

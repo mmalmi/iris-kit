@@ -31,10 +31,14 @@ function exactNumber(token: string): string {
   const [mantissa, exponent = '0'] = token.toLowerCase().split('e');
   const negative = mantissa.startsWith('-');
   const [whole, fraction = ''] = (negative ? mantissa.slice(1) : mantissa).split('.');
-  const digits = (whole + fraction).replace(/^0+/, '');
-  if (!digits) return '0';
-  const coefficient = digits.replace(/0+$/, '');
-  const power = BigInt(exponent) + BigInt(digits.length - coefficient.length - fraction.length);
+  const rawDigits = whole + fraction;
+  let start = 0;
+  while (start < rawDigits.length && rawDigits.charCodeAt(start) === 48) start++;
+  if (start === rawDigits.length) return '0';
+  let end = rawDigits.length;
+  while (end > start && rawDigits.charCodeAt(end - 1) === 48) end--;
+  const coefficient = rawDigits.slice(start, end);
+  const power = BigInt(exponent) + BigInt(rawDigits.length - end - fraction.length);
   return (negative ? '-' : '') + coefficient + 'e' + power;
 }
 

@@ -7,8 +7,6 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packDir = resolve(process.argv[2] ?? join(root, "dist-runtime"));
 const fixtureDir = mkdtempSync(join(tmpdir(), "iris-kit-packed-consumer-"));
-const useReleasedPackages = process.env.IRIS_KIT_RELEASED_CONSUMER === "1";
-const releaseBaseUrl = "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.2";
 
 function packedPackage(pattern) {
     const matches = readdirSync(packDir).filter((name) => pattern.test(name));
@@ -18,12 +16,9 @@ function packedPackage(pattern) {
     return join(packDir, matches[0]);
 }
 
-const ndk = packedPackage(/^ndk-\d.*\.tgz$/);
-const ndkCache = packedPackage(/^ndk-cache-\d.*\.tgz$/);
-const ndkSpecifier = useReleasedPackages ? `${releaseBaseUrl}/${basename(ndk)}` : `file:${ndk}`;
-const ndkCacheSpecifier = useReleasedPackages
-    ? `${releaseBaseUrl}/${basename(ndkCache)}`
-    : `file:${ndkCache}`;
+const profileEvents = packedPackage(/^iris-profile-events-\d.*\.tgz$/);
+const svelteUi = packedPackage(/^iris-svelte-ui-\d.*\.tgz$/);
+const releaseTools = packedPackage(/^iris-release-tools-\d.*\.tgz$/);
 
 writeFileSync(
     join(fixtureDir, "package.json"),
@@ -33,13 +28,14 @@ writeFileSync(
             private: true,
             type: "module",
             dependencies: {
-                ndk: ndkSpecifier,
-                "ndk-cache": ndkCacheSpecifier,
+                "@iris/profile-events": `file:${profileEvents}`,
+                "@iris/svelte-ui": `file:${svelteUi}`,
+                "@iris/release-tools": `file:${releaseTools}`,
                 typescript: "5.9.3",
             },
-            overrides: useReleasedPackages ? undefined : {
-                "ndk-cache": {
-                    ndk: ndkSpecifier,
+            overrides: {
+                "@iris/svelte-ui": {
+                    "@iris/profile-events": `file:${profileEvents}`,
                 },
             },
         },
@@ -69,22 +65,37 @@ writeFileSync(
 );
 writeFileSync(
     join(fixtureDir, "index.ts"),
-    `import NDK, { NDKEvent, nip19, nip49, type NDKCacheAdapter } from "ndk";
-import NDKCacheAdapterDexie from "ndk-cache";
+    `import {
+    buildRawProfileDraft,
+    compareRawProfileEvents,
+    equalJsonValues,
+    readRawProfileFields,
+} from "@iris/profile-events";
 
-const ndkConstructor: typeof NDK = NDK;
-const eventConstructor: typeof NDKEvent = NDKEvent;
-const cacheConstructor: new (...args: never[]) => NDKCacheAdapter = NDKCacheAdapterDexie;
-const note = nip19.noteEncode("00".repeat(32));
+const draft = buildRawProfileDraft(null, { name: '"Alice"', count: "9007199254740995" }, 100);
+const fields = readRawProfileFields(draft.content);
+if (fields.count !== "9007199254740995") throw new Error("profile-events runtime mismatch");
+if (!equalJsonValues("1.000", "1")) throw new Error("profile-events equality mismatch");
+const diff = compareRawProfileEvents({ content: "{}", tags: [] }, draft);
+if (diff.fields.length !== 2) throw new Error("profile-events diff mismatch");
+`,
+);
+writeFileSync(
+    join(fixtureDir, "verify-runtime.mjs"),
+    `import { createContactMemoryStore } from "@iris/svelte-ui/contactMemoryStore";
+import { createReleasePlan } from "@iris/release-tools";
 
-if (nip19.decode(note).type !== "note") throw new Error("NDK runtime mismatch");
-if (
-    typeof ndkConstructor !== "function"
-    || typeof eventConstructor !== "function"
-    || typeof nip49.encrypt !== "function"
-    || typeof cacheConstructor !== "function"
-) {
-    throw new Error("NDK package exports are incomplete");
+const values = new Map();
+const store = createContactMemoryStore({
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+});
+store.remember("a".repeat(64), "b".repeat(64), "Bob");
+if (store.get("a".repeat(64), "b".repeat(64))?.accepted_name !== "Bob") {
+    throw new Error("svelte-ui contactMemoryStore runtime mismatch");
+}
+if (typeof createReleasePlan !== "function") {
+    throw new Error("release-tools runtime mismatch");
 }
 `,
 );
@@ -102,8 +113,13 @@ try {
         cwd: fixtureDir,
         stdio: "inherit",
     });
-    const source = useReleasedPackages ? "Released" : "Packed";
-    process.stdout.write(`${source} NodeNext consumer passed: ${basename(ndk)}, ${basename(ndkCache)}\n`);
+    execFileSync(process.execPath, [join(fixtureDir, "verify-runtime.mjs")], {
+        cwd: fixtureDir,
+        stdio: "inherit",
+    });
+    process.stdout.write(
+        `Packed NodeNext consumer passed: ${basename(profileEvents)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
+    );
     if (process.env.IRIS_KIT_KEEP_CONSUMER !== "1") rmSync(fixtureDir, { recursive: true, force: true });
 } catch (error) {
     process.stderr.write(`Packed consumer preserved at ${fixtureDir}\n`);

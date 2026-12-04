@@ -13,12 +13,19 @@
   let error = $state('');
   let busy = $state(false);
 
+  $effect(() => {
+    void memory;
+    void currentName;
+    error = '';
+  });
+
   function dateLabel(seconds: number) {
     const date = new Date(seconds * 1000);
     return Number.isFinite(date.getTime()) ? date.toLocaleDateString() : '';
   }
 
   async function run(action: () => void | Promise<void>) {
+    if (busy) return;
     error = '';
     busy = true;
     try { await action(); } catch { error = 'Could not save. Try again.'; }

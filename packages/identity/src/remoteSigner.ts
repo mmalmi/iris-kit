@@ -59,7 +59,7 @@ export async function connectRemoteNostrIdentitySigner(options: RemoteSignerOpti
   if (options.resume && !options.clientSecretKey) throw new Error('Resuming requires the original client key');
   options.signal?.throwIfAborted();
   const connection = options.connection.trim();
-  const pointer = connection.startsWith('bunker:')
+  const pointer = connection.toLowerCase().startsWith('bunker:')
     ? parseBunkerConnection(connection, options.relays)
     : await timed(parseBunkerInput(connection), timeout, options.signal);
   if (!pointer || !/^[a-f0-9]{64}$/.test(pointer.pubkey)) throw new Error('Invalid remote signer address');

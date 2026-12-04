@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     IDENTITY_RECOVERY_METHODS,
     identityRecoveryRequestHasInput,
@@ -72,7 +73,7 @@
   }: Props = $props();
 
   let selected = $state<IdentityRecoveryMethod | null>(null);
-  let lastPropMethod = $state<IdentityRecoveryMethod | undefined>(undefined);
+  let lastPropMethod: IdentityRecoveryMethod | undefined = undefined;
   let nsec = $state('');
   let seedWords = $state('');
   let seedPassphrase = $state('');
@@ -81,8 +82,22 @@
   let createNewName = $state('');
   let submittingImmediate = $state(false);
   let creatingImmediate = $state(false);
-  let appliedInitialRequestKey = $state('');
-  let autoSubmittedRequestKey = $state('');
+  let appliedInitialRequestKey = '';
+  let autoSubmittedRequestKey = '';
+
+  function clearSecrets(): void {
+    nsec = '';
+    seedWords = '';
+    seedPassphrase = '';
+    nip46Connection = '';
+    nip46Relay = '';
+  }
+
+  onDestroy(() => {
+    clearSecrets();
+    appliedInitialRequestKey = '';
+    autoSubmittedRequestKey = '';
+  });
 
   const errorId = `iris-identity-recovery-${Math.random().toString(36).slice(2)}-error`;
   const effectiveCreateNewBusy = $derived(createNewBusy || creatingImmediate);
@@ -109,14 +124,27 @@
   );
   const selectedOption = $derived(visibleMethods.find((option) => option.id === selected));
   const seedPhraseLabel = $derived(methodLabels.seed_phrase ?? 'Seed phrase');
-  const request = $derived<IdentityRecoveryRequest | null>(selected ? {
-    method: selected,
-    ...(nsec ? { nsec } : {}),
-    ...(seedWords ? { seedWords } : {}),
-    ...(seedPassphrase ? { seedPassphrase } : {}),
-    ...(nip46Connection ? { nip46Connection } : {}),
-    ...(showNip46Relay && nip46Relay ? { nip46Relay } : {}),
-  } : null);
+  const request = $derived.by<IdentityRecoveryRequest | null>(() => {
+    if (!selected) return null;
+    if (selected === 'nsec') {
+      return { method: 'nsec', ...(nsec ? { nsec } : {}) };
+    }
+    if (selected === 'seed_phrase') {
+      return {
+        method: 'seed_phrase',
+        ...(seedWords ? { seedWords } : {}),
+        ...(seedPassphrase ? { seedPassphrase } : {}),
+      };
+    }
+    if (selected === 'nip46') {
+      return {
+        method: 'nip46',
+        ...(nip46Connection ? { nip46Connection } : {}),
+        ...(showNip46Relay && nip46Relay ? { nip46Relay } : {}),
+      };
+    }
+    return { method: 'nip07' };
+  });
   const canSubmit = $derived(
     !effectiveDisabled
       && request !== null
@@ -141,6 +169,7 @@
     appliedInitialRequestKey = key;
     applyIdentityRecoveryRequest(request);
     if (autoSubmitInitial && identityRecoveryRequestHasInput(request)) {
+      autoSubmittedRequestKey = key;
       void submitIdentityRecoveryRequest(request);
     }
   });
@@ -165,6 +194,9 @@
 
   async function selectMethod(nextMethod: IdentityRecoveryMethod): Promise<void> {
     if (effectiveDisabled) return;
+    if (selected !== nextMethod) {
+      clearSecrets();
+    }
     onMethodChange?.(nextMethod);
     if (nextMethod === 'nip07') {
       if (!nostrAvailable || submittingImmediate) return;
@@ -176,11 +208,13 @@
 
   function clearMethod(): void {
     if (effectiveDisabled) return;
+    clearSecrets();
     selected = null;
   }
 
   function dismissCreateNew(): void {
     if (effectiveDisabled) return;
+    clearSecrets();
     selected = null;
     onCreateNewBack?.();
   }
@@ -188,7 +222,7 @@
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (!canSubmit || !request) return;
-    await onSubmit?.(normalizeIdentityRecoveryRequest(request));
+    await submitIdentityRecoveryRequest(request);
   }
 
   async function submitIdentityRecoveryRequest(nextRequest: IdentityRecoveryRequest): Promise<void> {

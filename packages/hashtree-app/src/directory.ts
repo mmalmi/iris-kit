@@ -17,6 +17,23 @@ export interface DirectoryReadResult {
   rootDirName: string | null;
 }
 
+const MAX_GITIGNORE_BYTES = 256 * 1024;
+const MAX_DIRECTORY_DEPTH = 64;
+
+function sanitizeRelativePath(rawPath: string): string | null {
+  if (!rawPath || rawPath.includes('\0')) return null;
+  const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized) return null;
+  const segments = normalized.split('/');
+  const clean: string[] = [];
+  for (const segment of segments) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') return null;
+    clean.push(segment);
+  }
+  return clean.length > 0 ? clean.join('/') : null;
+}
+
 export function readFilesFromWebkitDirectory(files: FileList): DirectoryReadResult {
   const result: FileWithPath[] = [];
   let gitignoreFile: File | null = null;
@@ -26,14 +43,16 @@ export function readFilesFromWebkitDirectory(files: FileList): DirectoryReadResu
     const file = files[i];
     if (!file) continue;
 
-    const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const rawPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const relativePath = sanitizeRelativePath(rawPath);
+    if (!relativePath) continue;
 
-    if (!rootDirName && relativePath.includes('/')) {
-      rootDirName = relativePath.split('/')[0] ?? null;
+    const slashIdx = relativePath.indexOf('/');
+    if (!rootDirName && slashIdx > 0) {
+      rootDirName = relativePath.slice(0, slashIdx);
     }
 
-    const pathParts = relativePath.split('/');
-    if (pathParts.length === 2 && pathParts[1] === '.gitignore') {
+    if (slashIdx > 0 && relativePath.indexOf('/', slashIdx + 1) === -1 && relativePath.slice(slashIdx + 1) === '.gitignore') {
       gitignoreFile = file;
     }
 
@@ -49,7 +68,8 @@ export function readFilesFromWebkitDirectory(files: FileList): DirectoryReadResu
 }
 
 export async function parseGitignoreFromFile(file: File): Promise<GitignorePattern[]> {
-  const content = await file.text();
+  const slice = file.size > MAX_GITIGNORE_BYTES ? file.slice(0, MAX_GITIGNORE_BYTES) : file;
+  const content = await slice.text();
   return parseGitignore(content);
 }
 
@@ -92,19 +112,28 @@ export function hasDirectoryItems(dataTransfer: DataTransfer): boolean {
   return false;
 }
 
-async function readEntry(entry: FileSystemEntry, basePath: string): Promise<FileWithPath[]> {
+async function readEntry(
+  entry: FileSystemEntry,
+  basePath: string,
+  results: FileWithPath[],
+  depth = 0,
+): Promise<void> {
+  if (depth > MAX_DIRECTORY_DEPTH) return;
+
   if (entry.isFile) {
+    const safePath = sanitizeRelativePath(basePath);
+    if (!safePath) return;
     const fileEntry = entry as FileSystemFileEntry;
     const file = await new Promise<File>((resolve, reject) => {
       fileEntry.file(resolve, reject);
     });
-    return [{ file, relativePath: basePath }];
+    results.push({ file, relativePath: safePath });
+    return;
   }
 
   if (entry.isDirectory) {
     const dirEntry = entry as FileSystemDirectoryEntry;
     const reader = dirEntry.createReader();
-    const results: FileWithPath[] = [];
 
     let entries: FileSystemEntry[] = [];
     do {
@@ -114,16 +143,14 @@ async function readEntry(entry: FileSystemEntry, basePath: string): Promise<File
       entries = batch;
 
       for (const childEntry of entries) {
+        if (!childEntry.name || childEntry.name === '.' || childEntry.name === '..' || childEntry.name.includes('/') || childEntry.name.includes('\\') || childEntry.name.includes('\0')) {
+          continue;
+        }
         const childPath = basePath ? `${basePath}/${childEntry.name}` : childEntry.name;
-        const childFiles = await readEntry(childEntry, childPath);
-        results.push(...childFiles);
+        await readEntry(childEntry, childPath, results, depth + 1);
       }
     } while (entries.length > 0);
-
-    return results;
   }
-
-  return [];
 }
 
 export async function readFilesFromDataTransfer(dataTransfer: DataTransfer): Promise<DirectoryReadResult> {
@@ -131,21 +158,35 @@ export async function readFilesFromDataTransfer(dataTransfer: DataTransfer): Pro
   let rootDirName: string | null = null;
 
   if (dataTransfer.items) {
+    // Snapshot entries synchronously before any await because browsers clear DataTransferItemList after the event turn.
+    const pending: Array<{ entry: FileSystemEntry } | { file: File }> = [];
     for (let i = 0; i < dataTransfer.items.length; i++) {
       const item = dataTransfer.items[i];
       if (item?.kind !== 'file') continue;
 
       const entry = item.webkitGetAsEntry?.();
       if (entry) {
-        if (entry.isDirectory && !rootDirName) {
-          rootDirName = entry.name;
-        }
-        const files = await readEntry(entry, entry.name);
-        results.push(...files);
+        pending.push({ entry });
       } else {
         const file = item.getAsFile();
         if (file) {
-          results.push({ file, relativePath: file.name });
+          pending.push({ file });
+        }
+      }
+    }
+
+    for (const item of pending) {
+      if ('entry' in item) {
+        const safeName = sanitizeRelativePath(item.entry.name);
+        if (!safeName) continue;
+        if (item.entry.isDirectory && !rootDirName) {
+          rootDirName = safeName;
+        }
+        await readEntry(item.entry, safeName, results, 0);
+      } else {
+        const safeName = sanitizeRelativePath(item.file.name);
+        if (safeName) {
+          results.push({ file: item.file, relativePath: safeName });
         }
       }
     }
@@ -153,7 +194,10 @@ export async function readFilesFromDataTransfer(dataTransfer: DataTransfer): Pro
     for (let i = 0; i < dataTransfer.files.length; i++) {
       const file = dataTransfer.files[i];
       if (file) {
-        results.push({ file, relativePath: file.name });
+        const safeName = sanitizeRelativePath(file.name);
+        if (safeName) {
+          results.push({ file, relativePath: safeName });
+        }
       }
     }
   }
@@ -169,6 +213,7 @@ export async function readFilesFromDataTransfer(dataTransfer: DataTransfer): Pro
 }
 
 export function supportsDirectoryUpload(): boolean {
+  if (typeof document === 'undefined') return false;
   const input = document.createElement('input');
   return 'webkitdirectory' in input;
 }

@@ -73,6 +73,7 @@
 
   let copyStatus = $state<CopyButtonStatus>('idle');
   let resetTimer: CopyResetTimer = null;
+  let destroyed = false;
   const isIdle = $derived(copyStatus === 'idle');
   const stateClass = $derived(copyStatus === 'copied' ? copiedClass : copyStatus === 'prompted' ? promptedClass : '');
   const currentIconClass = $derived(copyStatus === 'copied' ? copiedIconClass : copyStatus === 'prompted' ? promptedIconClass : iconClass);
@@ -101,6 +102,7 @@
 
     onBeforeCopy?.();
     const result = await copyToClipboard(text, { promptLabel });
+    if (destroyed) return;
     if (result === 'copied') {
       markCopyStatus(result);
       onCopied?.();
@@ -113,7 +115,9 @@
   }
 
   onDestroy(() => {
+    destroyed = true;
     clearCopyReset(resetTimer);
+    resetTimer = null;
   });
 </script>
 

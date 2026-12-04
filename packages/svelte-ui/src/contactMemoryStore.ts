@@ -18,7 +18,10 @@ export function createContactMemoryStore(storage: ContactMemoryStorage, prefix =
 
   const keyFor = (viewer: string, contact: string) => {
     if (!/^[a-f0-9]{64}$/i.test(viewer) || !/^[a-f0-9]{64}$/i.test(contact)) return null;
-    return `${prefix}${viewer.toLowerCase()}:${contact.toLowerCase()}`;
+    const normalizedViewer = viewer.toLowerCase();
+    const normalizedContact = contact.toLowerCase();
+    if (normalizedViewer === normalizedContact) return null;
+    return `${prefix}${normalizedViewer}:${normalizedContact}`;
   };
 
   function get(viewer: string, contact: string): ContactMemory | null {

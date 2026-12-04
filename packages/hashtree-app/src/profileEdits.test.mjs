@@ -123,3 +123,14 @@ test('raw JSON survives signing, unrelated rebases and exact numeric conflict ch
   assert.deepEqual(out.tags,newer.tags);
   assert.equal(f.published.length,1);
 });
+
+test('rejects Unicode-escaped nsec secrets in raw profile edits', async () => {
+  const f = fixture();
+  const fakeNsec = 'nsec1' + 'q'.repeat(58);
+  const escaped = `"\\u006e${fakeNsec.slice(1)}"`;
+  await assert.rejects(
+    saveOwnRawProfileEdits(f.client, f.pubkey, null, { about: escaped }),
+    /secret key/i,
+  );
+  assert.equal(f.published.length, 0);
+});

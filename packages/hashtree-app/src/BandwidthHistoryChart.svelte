@@ -16,6 +16,10 @@
   const paddingX = 6;
   const paddingY = 6;
 
+  function clampBps(value: number): number {
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
   function buildPath(values: number[], maxValue: number): string {
     if (values.length === 0) return '';
 
@@ -27,8 +31,8 @@
   }
 
   const recentHistory = $derived(history.slice(-30));
-  const uploadSeries = $derived(recentHistory.map((point) => point.uploadBps));
-  const downloadSeries = $derived(recentHistory.map((point) => point.downloadBps));
+  const uploadSeries = $derived(recentHistory.map((point) => clampBps(point.uploadBps)));
+  const downloadSeries = $derived(recentHistory.map((point) => clampBps(point.downloadBps)));
   const maxSeriesValue = $derived(Math.max(1, ...uploadSeries, ...downloadSeries));
   const uploadPath = $derived(buildPath(uploadSeries, maxSeriesValue));
   const downloadPath = $derived(buildPath(downloadSeries, maxSeriesValue));

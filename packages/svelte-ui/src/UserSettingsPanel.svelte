@@ -47,8 +47,10 @@
 
   let effectiveKeyBadgeMode = $derived(keyBadgeMode ?? (showKeyBadges ? 'all' : 'none'));
 
-  function keyBusy(key: UserSettingsKey, action: string): boolean {
-    return actionBusyKey === `${action}:${key.pubkey}`;
+  function keyBusy(key: UserSettingsKey, action?: string): boolean {
+    if (!actionBusyKey) return false;
+    if (actionBusyKey.endsWith(`:${key.pubkey}`)) return true;
+    return action ? actionBusyKey === `${action}:${key.pubkey}` : false;
   }
 
   function keyBadgeLabels(key: UserSettingsKey): string[] {

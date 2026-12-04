@@ -186,16 +186,24 @@ export function compareRawProfileEvents(before: EventData, after: EventData) {
   const filled = (raw: string) => populated(JSON.parse(raw));
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
   let removed = 0;
+  let previousSize = 0;
+  let nextHasPopulated = false;
   for (const key of keys) {
     const had = Object.hasOwn(previous, key);
     const has = Object.hasOwn(next, key);
-    if (had && has && equalJsonValues(previous[key], next[key])) continue;
+    const prevFilled = had && filled(previous[key]);
+    if (prevFilled) previousSize++;
+    if (had && has && equalJsonValues(previous[key], next[key])) {
+      if (prevFilled) nextHasPopulated = true;
+      continue;
+    }
+    const nextFilled = has && filled(next[key]);
+    if (nextFilled) nextHasPopulated = true;
     fields.push({ key, ...(had && { before: previous[key] }), ...(has && { after: next[key] }) });
-    if (had && filled(previous[key]) && (!has || !filled(next[key]))) removed++;
+    if (prevFilled && !nextFilled) removed++;
   }
-  const previousSize = Object.values(previous).filter(filled).length;
   const tagDiff = tagChanges(before.tags, after.tags);
-  const massRemoval = (removed > 0 && Object.values(next).every(value => !filled(value))) ||
+  const massRemoval = (removed > 0 && !nextHasPopulated) ||
     (removed >= 3 && removed * 2 >= previousSize) ||
     (tagDiff.tagsRemoved.length >= 3 && tagDiff.tagsRemoved.length * 2 >= before.tags.length);
   return { fields, ...tagDiff, massRemoval };

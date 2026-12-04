@@ -80,6 +80,7 @@ test('remote recovery times out and releases the response subscription', async (
 
 test('bunker links validate the key and relay scope without network discovery', () => {
   assert.deepEqual(parseBunkerConnection(options(remote()).connection), {pubkey:bunkerPubkey, relays:[relay], secret:'session-secret'});
+  assert.deepEqual(parseBunkerConnection(`BUNKER://${bunkerPubkey}?relay=${encodeURIComponent(relay)}`), {pubkey:bunkerPubkey, relays:[relay], secret:null});
   for (const input of ['person@example.com', `bunker://${bunkerPubkey}`, `bunker://${bunkerPubkey}/other?relay=${relay}`,
     `bunker://${bunkerPubkey}?relay=https://example.com`, `bunker://${bunkerPubkey}?relay=wss://user:password@example.com`,
     `bunker://${bunkerPubkey}?relay=${relay}#fragment`]) assert.throws(() => parseBunkerConnection(input));

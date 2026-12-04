@@ -32,6 +32,8 @@ test('file icons match common media and source extensions', () => {
   assert.equal(getFileIcon('main.ts'), 'i-lucide-file-code');
   assert.equal(getFileIcon('archive.zip'), 'i-lucide-file-archive');
   assert.equal(getFileIcon('README'), 'i-lucide-file');
+  assert.equal(getFileIcon('png'), 'i-lucide-file');
+  assert.equal(getFileIcon('dir/js'), 'i-lucide-file');
 });
 
 test('publish labels preserve order and remove duplicates', () => {
@@ -44,14 +46,37 @@ test('publish labels preserve order and remove duplicates', () => {
 });
 
 test('gitignore filtering honors parent directories', () => {
-  const patterns = parseGitignore('node_modules/\n!important.txt\n*.log');
+  const patterns = parseGitignore('node_modules/\n!important.txt\n*.log\n**/*.map\nsrc/**/*.test.ts\ntmp/**\n.env*');
   const result = filterByGitignore([
     { relativePath: 'src/index.ts' },
+    { relativePath: 'src/pkg/foo.test.ts' },
     { relativePath: 'node_modules/pkg/index.js' },
     { relativePath: 'debug.log' },
+    { relativePath: 'dist/bundle.js.map' },
+    { relativePath: 'tmp/cache/a.txt' },
+    { relativePath: 'apps/.env.local' },
+    { relativePath: 'apps/my.env' },
   ], patterns);
-  assert.deepEqual(result.included.map((file) => file.relativePath), ['src/index.ts']);
-  assert.deepEqual(result.excluded.map((file) => file.relativePath), ['node_modules/pkg/index.js', 'debug.log']);
+  assert.deepEqual(result.included.map((file) => file.relativePath), ['src/index.ts', 'apps/my.env']);
+  assert.deepEqual(result.excluded.map((file) => file.relativePath), [
+    'src/pkg/foo.test.ts',
+    'node_modules/pkg/index.js',
+    'debug.log',
+    'dist/bundle.js.map',
+    'tmp/cache/a.txt',
+    'apps/.env.local',
+  ]);
+});
+
+test('gitignore filtering handles pathological wildcards, invalid classes, and empty markers safely', () => {
+  const patterns = parseGitignore('!\n/\n[z-a]\n[\\]\n' + 'a*'.repeat(20) + 'b');
+  const start = performance.now();
+  const result = filterByGitignore([
+    { relativePath: 'a'.repeat(40) + 'c' },
+    { relativePath: 'normal.txt' },
+  ], patterns);
+  assert.ok(performance.now() - start < 250, 'pathological wildcard matching should stay fast');
+  assert.deepEqual(result.included.map((file) => file.relativePath), ['a'.repeat(40) + 'c', 'normal.txt']);
 });
 
 test('relay snapshot merges configured and discovered relays', () => {

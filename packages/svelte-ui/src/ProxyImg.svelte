@@ -52,7 +52,8 @@
   let loadFailed = $state(false);
   let proxyFailed = $state(false);
   let timeout: ReturnType<typeof setTimeout> | null = null;
-  let lastSourceKey = $state('');
+  let lastSourceKey = '';
+  let imgEl = $state<HTMLImageElement | null>(null);
 
   const originalSrc = $derived((src ?? '').trim());
   const effectiveLoading = $derived(shouldLoadEagerly(imageSrc) ? 'eager' : loading);
@@ -73,8 +74,17 @@
     if (!originalSrc || loadFailed) return;
 
     if (proxyFailed) {
-      imageSrc = originalSrc;
-      return;
+      void resolveImgProxyUrl(originalSrc, {}, false).then((safeUrl) => {
+        if (cancelled) return;
+        if (safeUrl) imageSrc = safeUrl;
+        else {
+          loadFailed = true;
+          onError?.();
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
 
     void resolveImgProxyUrl(originalSrc, {
@@ -83,7 +93,12 @@
       square,
       dpr,
     }, imgProxy).then((url) => {
-      if (!cancelled) imageSrc = url;
+      if (cancelled) return;
+      if (url) {
+        imageSrc = url;
+      } else {
+        handleImageError();
+      }
     });
 
     return () => {
@@ -93,7 +108,8 @@
 
   $effect(() => {
     clearLoadTimeout();
-    if (!imageSrc || loadFailed || proxyFailed || loadTimeoutMs <= 0) return;
+    if (!imageSrc || loadFailed || proxyFailed || loadTimeoutMs <= 0 || effectiveLoading === 'lazy') return;
+    if (imgEl?.complete && imgEl.naturalWidth > 0) return;
     timeout = setTimeout(() => handleImageError(), loadTimeoutMs);
     return clearLoadTimeout;
   });
@@ -109,7 +125,6 @@
       onProxyFailed?.();
       if (loadOriginalIfProxyFails ?? shouldFallbackToOriginal(imgProxy)) {
         proxyFailed = true;
-        imageSrc = originalSrc;
         return;
       }
     }
@@ -129,7 +144,8 @@
   onDestroy(clearLoadTimeout);
 
   function shouldLoadEagerly(value: string): boolean {
-    return value.startsWith('data:') || value.startsWith('blob:');
+    const lower = value.toLowerCase();
+    return lower.startsWith('data:') || lower.startsWith('blob:');
   }
 
   function shouldFallbackToOriginal(settings: ImgProxySettingsInput | false): boolean {
@@ -140,6 +156,7 @@
 
 {#if imageSrc && !loadFailed}
   <img
+    bind:this={imgEl}
     src={imageSrc}
     {alt}
     aria-hidden={ariaHidden ? 'true' : undefined}

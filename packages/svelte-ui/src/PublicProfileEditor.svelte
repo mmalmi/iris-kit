@@ -45,11 +45,17 @@
   $effect(()=>{
     const latest=event;
     untrack(()=>{
-      if (!dirty && !busy && (base===undefined || (base?.id??null)!==(latest?.id??null))) load(latest);
+      const ownerChanged = base !== undefined && latest !== undefined && (base?.pubkey ?? null) !== (latest?.pubkey ?? null);
+      if (ownerChanged || (!dirty && !busy && (base===undefined || (base?.id??null)!==(latest?.id??null)))) load(latest);
     });
   });
   const remoteChanged = $derived(event !== undefined && base !== undefined && (base?.id??null)!==(event?.id??null));
   function changed() { dirty=true; reviewing=false; error=''; success=''; }
+  function containsSecretKey(content: string, tags: readonly (readonly string[])[]): boolean {
+    if (/nsec1/i.test(content) || /nsec1/i.test(JSON.stringify(tags))) return true;
+    try { if (/nsec1/i.test(JSON.stringify(JSON.parse(content)))) return true; } catch { /* raw check ran */ }
+    return false;
+  }
   function preview() {
     const result=Object.create(null) as Record<string,string>;
     for(const [key] of standard) {
@@ -64,7 +70,7 @@
     }
     const edits=diffRawProfileFields(original,result);
     const next=buildRawProfileDraft(base??null,edits);
-    if(/nsec1/i.test(next.content)||/nsec1/i.test(JSON.stringify(next.tags))) throw Error('Remove the secret key before publishing.');
+    if(containsSecretKey(next.content,next.tags)) throw Error('Remove the secret key before publishing.');
     return {edits,changes:compareRawProfileEvents(base??empty,next)};
   }
   let draft=$state.raw<ReturnType<typeof preview>>();
@@ -77,10 +83,12 @@
   }
   async function publish() {
     if (!draft || busy || disabled || blockedReason || base===undefined || !reviewing) return;
+    const startBase = base;
+    const startOwner = base?.pubkey ?? null;
     busy=true; error='';
     try {
       let saved: unknown;
-      if (onsaveraw) saved=await onsaveraw(draft.edits,base);
+      if (onsaveraw) saved=await onsaveraw(draft.edits,startBase);
       else {
         if (!onsave) throw Error('This app has no profile publisher.');
         const values: Record<string, unknown> = Object.create(null);
@@ -91,14 +99,22 @@
             throw Error('This app needs an update to publish this exact number.');
           values[key]=value;
         }
-        saved=await onsave(values,base);
+        saved=await onsave(values,startBase);
+      }
+      if (event !== undefined && (event?.pubkey ?? null) !== startOwner) {
+        load(event);
+        return;
       }
       if(saved && typeof saved==='object' && 'id' in saved && 'tags' in saved && 'sig' in saved && 'content' in saved)
         load(saved as RawEvent);
-      else if (event !== undefined && event?.id !== base?.id) load(event);
+      else if (event !== undefined && event?.id !== startBase?.id) load(event);
       else { dirty=false; reviewing=false; }
       success='Profile saved.';
-    } catch(e) { error=e instanceof Error?e.message:String(e); }
+    } catch(e) {
+      if (event === undefined || (event?.pubkey ?? null) === startOwner) {
+        error=e instanceof Error?e.message:String(e);
+      }
+    }
     finally { busy=false; }
   }
   function numberTokens(raw: string): string {

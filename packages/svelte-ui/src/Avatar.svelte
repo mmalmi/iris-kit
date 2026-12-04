@@ -47,7 +47,7 @@
   }: Props = $props();
 
   let imageError = $state(false);
-  let lastResetKey = $state('');
+  let lastResetKey = '';
 
   let resolvedPicture = $derived((picture ?? getProfilePicture(profile)).trim());
   let label = $derived(getProfileDisplayName(profile, pubkey, name, fallbackName));

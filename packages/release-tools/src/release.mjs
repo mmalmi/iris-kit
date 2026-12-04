@@ -280,7 +280,7 @@ export function parseNativeReleaseOutput(output, treeName) {
 }
 
 export function parseDeployOutputUrl(output) {
-  const deployUrlMatch = output.match(/https:\/\/[^\s]+(?:\.pages\.dev|\.workers\.dev)(?:\/[^\s]*)?/i);
+  const deployUrlMatch = output.match(/https:\/\/[^\s/]+(?:\.pages\.dev|\.workers\.dev)(?:\/[^\s]*)?/i);
   return deployUrlMatch ? deployUrlMatch[0] : null;
 }
 

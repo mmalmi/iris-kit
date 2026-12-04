@@ -16,7 +16,7 @@
   }
 
   let {
-    href = '',
+    href: rawHref = '',
     active = false,
     isLast = false,
     variant = 'default',
@@ -28,6 +28,17 @@
     onclick = undefined,
     children,
   }: Props = $props();
+
+  let href = $derived.by(() => {
+    if (disabled) return '';
+    const trimmed = rawHref.trim();
+    if (!trimmed) return '';
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:')) {
+      return '';
+    }
+    return trimmed;
+  });
 
   let rowClass = $derived([
     'iris-settings-group-item',
@@ -63,7 +74,7 @@
     {@render children()}
   </button>
 {:else}
-  <div class={rowClass} aria-label={ariaLabel} data-testid={testId || undefined}>
+  <div class={rowClass} aria-label={ariaLabel} aria-disabled={disabled ? 'true' : undefined} data-testid={testId || undefined}>
     {@render children()}
   </div>
 {/if}

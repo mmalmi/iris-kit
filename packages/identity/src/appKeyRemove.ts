@@ -81,6 +81,9 @@ export async function removeNostrAppKeyFromIdentity(
   });
   const signedEvent = await options.signer.signEvent(draft);
   const rosterOp = parseNostrIdentityRosterOpEvent(signedEvent as Event);
+  if (rosterOp.signer_pubkey !== signerPubkey || rosterOp.content.profile_id !== options.profileId) {
+    throw new Error('signed roster op does not match signer or profile');
+  }
   const projectedRoster = projectNostrIdentityRoster(options.profileId, [
     ...existingRosterOps,
     rosterOp,

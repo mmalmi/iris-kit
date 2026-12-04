@@ -50,3 +50,20 @@ test('imgproxy settings normalize and persist defaults', () => {
   assert.deepEqual(loadImgProxySettings(storage), saved);
   assert.equal(normalizeImgProxySettings({ fallbackToOriginal: true }).fallbackToOriginal, true);
 });
+
+test('imgproxy rejects unsafe schemes, protocol-relative URLs, and origin-prefix lookalikes', async () => {
+  assert.equal(await generateProxyUrl('javascript:alert(1)'), '');
+  assert.equal(await generateProxyUrl('file:///etc/passwd'), '');
+  assert.equal(await generateProxyUrl('//evil.example/a.png'), '');
+  assert.equal(await resolveImgProxyUrl('javascript:alert(1)', {}, { enabled: false }), '');
+
+  const lookalike = 'https://imgproxy.iris.to.evil.example/avatar.png';
+  const proxied = await generateProxyUrl(lookalike, { width: 32 });
+  assert.match(proxied, /^https:\/\/imgproxy\.iris\.to\//);
+  assert.notEqual(proxied, lookalike);
+
+  assert.equal(
+    normalizeImgProxySettings({ url: 'javascript:alert(1)', key: 'not-hex', salt: 'abc' }).url,
+    DEFAULT_IMGPROXY_CONFIG.url,
+  );
+});

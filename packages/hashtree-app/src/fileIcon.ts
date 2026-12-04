@@ -1,5 +1,8 @@
 export function getFileIcon(filename: string): string {
-  const ext = filename.split('.').pop()?.toLowerCase() || '';
+  const slashIdx = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
+  const base = slashIdx >= 0 ? filename.slice(slashIdx + 1) : filename;
+  const dotIdx = base.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? base.slice(dotIdx + 1).toLowerCase() : '';
   switch (ext) {
     case 'jpg':
     case 'jpeg':

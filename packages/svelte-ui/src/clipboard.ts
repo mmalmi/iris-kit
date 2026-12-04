@@ -25,15 +25,21 @@ export async function copyToClipboard(
   }
 
   if (options.legacyCommand && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
-    const input = document.createElement('input');
-    input.value = copyText;
-    input.style.position = 'fixed';
-    input.style.left = '-9999px';
-    document.body.appendChild(input);
-    input.select();
-    const copied = document.execCommand('copy');
-    document.body.removeChild(input);
-    if (copied) return 'copied';
+    const textarea = document.createElement('textarea');
+    textarea.value = copyText;
+    textarea.readOnly = true;
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    try {
+      textarea.select();
+      if (document.execCommand('copy')) return 'copied';
+    } catch {
+      // Fall through if execCommand fails in this browser.
+    } finally {
+      textarea.value = '';
+      textarea.remove();
+    }
   }
 
   if (options.promptLabel && typeof window !== 'undefined' && typeof window.prompt === 'function') {
@@ -60,8 +66,12 @@ export function clearCopyReset(timer: CopyResetTimer): void {
 }
 
 export function truncateMiddle(text: string, maxLength: number | null | undefined): string {
-  if (!maxLength || text.length <= maxLength) return text;
+  if (maxLength == null || !Number.isFinite(maxLength)) return text;
+  if (maxLength <= 0) return '';
+  if (text.length <= maxLength) return text;
   if (maxLength <= 3) return text.slice(0, maxLength);
-  const half = Math.floor((maxLength - 3) / 2);
-  return `${text.slice(0, half)}...${text.slice(-half)}`;
+  const available = maxLength - 3;
+  const start = Math.ceil(available / 2);
+  const end = Math.floor(available / 2);
+  return end > 0 ? `${text.slice(0, start)}...${text.slice(-end)}` : `${text.slice(0, start)}...`;
 }

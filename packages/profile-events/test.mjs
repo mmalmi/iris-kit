@@ -129,3 +129,12 @@ test('exact comparisons distinguish colliding doubles, underflow, overflow, type
   }
   for (const raw of ['[1]','null','""']) assert.throws(()=>readRawProfileFields(raw));
 });
+
+test('exact numeric comparison handles long zero runs in linear time', () => {
+  const zeros = '0'.repeat(50_000);
+  const start = performance.now();
+  assert.equal(equalJsonValues(`1.${zeros}1`, `1.${zeros}2`), false);
+  assert.equal(equalJsonValues(`1.${zeros}`, '1'), true);
+  assert.equal(equalJsonValues(`0.${zeros}5`, '5e-50001'), true);
+  assert.ok(performance.now() - start < 250, 'long zero-run comparison should stay linear');
+});

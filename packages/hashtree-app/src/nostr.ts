@@ -25,12 +25,15 @@ type EventHandlers = {
   close: () => void;
 };
 
+const DEFAULT_MAX_COLLECTED_EVENTS = 50_000;
+
 /** A UI subscription survives backend replacement without opening another relay pool. */
 export class EventSubscription {
   private readonly handlers: { [K in keyof EventHandlers]: Set<EventHandlers[K]> } = {
     event: new Set(), history: new Set(), close: new Set(),
   };
   private detach?: () => void;
+  private boundBackend?: AppEventBackend;
   private generation = 0;
   private closed = false;
   readonly filters: Filter[];
@@ -44,25 +47,41 @@ export class EventSubscription {
   }
 
   on<K extends keyof EventHandlers>(name: K, handler: EventHandlers[K]): this {
-    this.handlers[name].add(handler);
+    if (!this.closed) this.handlers[name].add(handler);
+    return this;
+  }
+
+  off<K extends keyof EventHandlers>(name: K, handler: EventHandlers[K]): this {
+    this.handlers[name].delete(handler);
     return this;
   }
 
   bind(backend?: AppEventBackend): void {
+    if (this.closed) return;
+    if (backend && this.boundBackend === backend) return;
     const generation = ++this.generation;
     this.detach?.();
     this.detach = undefined;
-    if (!backend || this.closed) return;
+    this.boundBackend = undefined;
+    if (!backend) return;
+    this.boundBackend = backend;
     const id = backend.subscribe(this.filters, event => {
       if (!this.closed && generation === this.generation) this.emit('event', event);
     }, status => {
       if (this.closed || generation !== this.generation) return;
       const completion = status ?? { complete: true, reason: 'eose' };
-      this.emit('history', completion);
-      if (this.closeAfterHistory) this.stop();
+      try {
+        this.emit('history', completion);
+      } finally {
+        if (this.closeAfterHistory) this.stop();
+      }
     });
-    if (this.closed || generation !== this.generation) backend.unsubscribe(id);
-    else this.detach = () => backend.unsubscribe(id);
+    if (this.closed || generation !== this.generation) {
+      this.boundBackend = undefined;
+      backend.unsubscribe(id);
+    } else {
+      this.detach = () => backend.unsubscribe(id);
+    }
   }
 
   stop(): void {
@@ -71,6 +90,7 @@ export class EventSubscription {
     ++this.generation;
     this.detach?.();
     this.detach = undefined;
+    this.boundBackend = undefined;
     this.release();
     this.emit('close');
     this.handlers.event.clear();
@@ -79,7 +99,7 @@ export class EventSubscription {
   }
 
   private emit<K extends keyof EventHandlers>(name: K, ...args: Parameters<EventHandlers[K]>): void {
-    for (const handler of this.handlers[name]) {
+    for (const handler of [...this.handlers[name]]) {
       (handler as (...values: Parameters<EventHandlers[K]>) => void)(...args);
     }
   }
@@ -95,10 +115,11 @@ export class AppNostrClient {
   setBackend(backend?: AppEventBackend): void {
     if (this.backend === backend) return;
     this.backend = backend;
-    for (const subscription of this.subscriptions) subscription.bind(backend);
+    for (const subscription of [...this.subscriptions]) subscription.bind(backend);
     if (backend) {
-      for (const ready of this.ready) ready(backend);
+      const waiters = [...this.ready];
       this.ready.clear();
+      for (const ready of waiters) ready(backend);
     }
   }
 
@@ -117,7 +138,12 @@ export class AppNostrClient {
     return this.collectEvents(filters, timeoutMs);
   }
 
-  private collectEvents(filters: Filter | Filter[], timeoutMs: number, exactId?: string): Promise<Set<Event>> {
+  private collectEvents(
+    filters: Filter | Filter[],
+    timeoutMs: number,
+    exactId?: string,
+    maxEvents = DEFAULT_MAX_COLLECTED_EVENTS,
+  ): Promise<Set<Event>> {
     return new Promise((resolve, reject) => {
       const events = new Map<string, Event>();
       const subscription = this.subscribe(filters, { closeAfterHistory: true });
@@ -127,7 +153,9 @@ export class AppNostrClient {
         else reject(new Error('Event history is incomplete; try again when connected.'));
       }, timeoutMs);
       subscription.on('event', event => {
-        events.set(event.id, event);
+        if (events.size < maxEvents || events.has(event.id)) {
+          events.set(event.id, event);
+        }
         if (exactId === event.id) {
           clearTimeout(timer);
           subscription.stop();
@@ -147,8 +175,34 @@ export class AppNostrClient {
     const id = filter.ids?.length === 1 ? filter.ids[0] : undefined;
     // A verified full ID identifies one immutable event; further history cannot replace it.
     const exactId = id && /^[0-9a-f]{64}$/.test(id) ? id : undefined;
-    const events = await this.collectEvents(filter, 10_000, exactId);
-    return [...events].sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))[0] ?? null;
+    return new Promise((resolve, reject) => {
+      let best: Event | null = null;
+      const subscription = this.subscribe(filter, { closeAfterHistory: true });
+      const timer = setTimeout(() => {
+        subscription.stop();
+        if (best) resolve(best);
+        else reject(new Error('Event history is incomplete; try again when connected.'));
+      }, 10_000);
+      subscription.on('event', event => {
+        if (
+          !best
+          || event.created_at > best.created_at
+          || (event.created_at === best.created_at && event.id < best.id)
+        ) {
+          best = event;
+        }
+        if (exactId === event.id) {
+          clearTimeout(timer);
+          subscription.stop();
+          resolve(event);
+        }
+      });
+      subscription.on('history', status => {
+        clearTimeout(timer);
+        if (status.complete || best) resolve(best);
+        else reject(new Error(`Event history is incomplete (${status.reason}).`));
+      });
+    });
   }
 
   async signEvent(draft: Partial<EventTemplate> & Pick<EventTemplate, 'kind'>): Promise<Event> {

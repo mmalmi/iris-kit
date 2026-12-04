@@ -18,7 +18,14 @@ export interface RelayStatusSnapshot {
 }
 
 export function normalizeRelayUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
 }
 
 function isLocalTransportRelay(url: string): boolean {
@@ -58,7 +65,7 @@ export function buildRelayStatusSnapshot(
   configuredRelays: string[],
   stats: RelayConnectionStat[],
 ): RelayStatusSnapshot {
-  const configuredNormalized = new Set(configuredRelays.map(normalizeRelayUrl));
+  const configuredNormalized = new Set<string>();
   const relayStatuses = new Map<string, RelayStatus>();
   const discoveredRelays: RelayInfo[] = [];
   const transportRelays: RelayInfo[] = [];
@@ -66,7 +73,10 @@ export function buildRelayStatusSnapshot(
   let connectedRelays = 0;
 
   for (const url of configuredRelays) {
-    relayStatuses.set(normalizeRelayUrl(url), 'disconnected');
+    const normalizedUrl = normalizeRelayUrl(url);
+    if (!normalizedUrl) continue;
+    configuredNormalized.add(normalizedUrl);
+    relayStatuses.set(normalizedUrl, 'disconnected');
   }
 
   for (const relay of stats) {

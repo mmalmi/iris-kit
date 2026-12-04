@@ -16,10 +16,16 @@ const dependencies = [
 ];
 const runtimeDependencies = [
   {
-    packageName: "ndk",
-    consumer: "ndk-cache",
-    consumerManifest: "packages/ndk-cache/package.json",
-    url: "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.2/ndk-0.2.1.tgz",
+    packageName: "@iris/profile-events",
+    consumer: "@iris/hashtree-app",
+    consumerManifest: "packages/hashtree-app/package.json",
+    url: "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.15/iris-profile-events-0.2.0.tgz",
+  },
+  {
+    packageName: "@iris/profile-events",
+    consumer: "@iris/svelte-ui",
+    consumerManifest: "packages/svelte-ui/package.json",
+    url: "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.15/iris-profile-events-0.2.0.tgz",
   },
 ];
 

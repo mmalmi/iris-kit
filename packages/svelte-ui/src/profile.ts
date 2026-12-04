@@ -229,7 +229,12 @@ export function coolName(seed: string | null | undefined): string {
 }
 
 export function getProfileName(profile: IrisProfile | null | undefined): string {
-  return getProfileNameCandidates(profile)[0] ?? '';
+  if (!profile) return '';
+  return text(profile.display_name)
+    || text(profile.displayName)
+    || text(profile.name)
+    || text(profile.username)
+    || text(profile.nickname);
 }
 
 export function getProfileNameCandidates(profile: IrisProfile | null | undefined): string[] {

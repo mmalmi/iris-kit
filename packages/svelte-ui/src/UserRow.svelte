@@ -58,6 +58,19 @@
     class: className = '',
   }: Props = $props();
 
+  function sanitizeHref(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:')) {
+      return '';
+    }
+    return trimmed;
+  }
+
+  let safeHref = $derived(sanitizeHref(href));
+  let safeRel = $derived(rel ?? (target === '_blank' ? 'noopener noreferrer' : undefined));
+
   function handleInteraction(event: MouseEvent | KeyboardEvent): void {
     if (stopPropagation) {
       event.stopPropagation();
@@ -65,12 +78,12 @@
   }
 </script>
 
-{#if href}
+{#if safeHref}
   <a
     class={`iris-user-row ${className}`.trim()}
-    href={href}
+    href={safeHref}
     target={target}
-    rel={rel}
+    rel={safeRel}
     data-testid={testId || undefined}
     style={`--iris-user-row-avatar-size:${avatarSize}px;`}
     onclick={handleInteraction}

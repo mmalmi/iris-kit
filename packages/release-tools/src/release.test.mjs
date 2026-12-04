@@ -205,3 +205,17 @@ test('deploys only after a native-gated promotion', async () => {
   assert.equal(result.publish.nhash, 'nhash1ace');
   assert.equal(result.pagesUrl, 'https://release-fixture.pages.dev');
 });
+
+test('ignores lookalike URLs with .pages.dev or .workers.dev only in the path', async () => {
+  const releaseOptions = { ...options, pagesProject: 'release-fixture', skipCloudflare: false };
+  const result = await runReleasePlan(releaseOptions, createPlan(releaseOptions), async (step) => {
+    if (step.id === 'publish') {
+      return { status: 0, stdout: 'published: npub1example/release-fixture\nnhash1ace', stderr: '' };
+    }
+    if (step.id === 'deploy') {
+      return { status: 0, stdout: 'https://evil.example/.pages.dev\nhttps://ok.pages.dev/deploy', stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  }, { buildOutputExists: () => true });
+  assert.equal(result.pagesUrl, 'https://ok.pages.dev/deploy');
+});

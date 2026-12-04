@@ -3,8 +3,27 @@ import { buildProfileDraft, buildRawProfileDraft, conflictingRawProfileFields, r
 import type { AppNostrClient } from './nostr.ts';
 
 type ProfileClient = Pick<AppNostrClient, 'subscribe' | 'signer' | 'signEvent' | 'publish'>;
-const accepted = new WeakMap<ProfileClient, Event>();
-const writes = new WeakMap<ProfileClient, Promise<unknown>>();
+const accepted = new WeakMap<ProfileClient, Map<string, Event>>();
+const writes = new WeakMap<ProfileClient, Map<string, Promise<unknown>>>();
+
+function containsSecretKey(content: string, tags: readonly (readonly string[])[]): boolean {
+  if (/nsec1/i.test(content) || /nsec1/i.test(JSON.stringify(tags))) return true;
+  try {
+    // Also inspect decoded JSON strings so Unicode escapes like "\u006esec1..." cannot bypass the guard.
+    if (/nsec1/i.test(JSON.stringify(JSON.parse(content)))) return true;
+  } catch { /* raw check already ran */ }
+  return false;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error(message)), timeoutMs);
+    promise.then(
+      value => { clearTimeout(timer); resolve(value); },
+      error => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
 
 function verifiedProfile(event: Event, pubkey: string): Event | undefined {
   if (event?.kind !== 0 || event.pubkey !== pubkey) return;
@@ -30,7 +49,7 @@ export interface ProfileReadOptions {
 function observe(client: ProfileClient, pubkey: string, base: Event | null, options: ProfileReadOptions, writing: boolean) {
   if (!/^[a-f0-9]{64}$/.test(pubkey)) throw Error('Invalid profile owner.');
   let head = base;
-  const local = accepted.get(client);
+  const local = accepted.get(client)?.get(pubkey);
   if (local?.pubkey === pubkey && newer(local, head)) head = local;
   let invalid = false;
   const receive = (event: Event) => {
@@ -41,9 +60,14 @@ function observe(client: ProfileClient, pubkey: string, base: Event | null, opti
   };
   const sub = client.subscribe({kinds: [0], authors: [pubkey], limit: 1});
   sub.on('event', receive);
+  const timeoutMs = options.timeoutMs ?? 8000;
   const refresh = async () => {
     if (!options.query) return;
-    const report = await options.query(pubkey);
+    const report = await withTimeout(
+      options.query(pubkey),
+      timeoutMs,
+      'Profile history is incomplete. Try again when connected.',
+    );
     for (const event of report.events) receive(event);
     if (!report.complete || (invalid && !head)) throw Error('Profile history is incomplete. Try again when connected.');
   };
@@ -53,7 +77,7 @@ function observe(client: ProfileClient, pubkey: string, base: Event | null, opti
       if (complete || (!writing && head)) resolve();
       else reject(Error('Profile history is incomplete. Try again when connected.'));
     };
-    const timer = setTimeout(() => finish(false), options.timeoutMs ?? 8000);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     if (options.query) void refresh().then(() => finish(true), () => finish(false));
     else sub.on('history', status => finish(status.complete && (!!head || !invalid)));
     sub.on('close', () => { clearTimeout(timer); reject(Error('Profile history closed. Try again.')); });
@@ -95,7 +119,7 @@ export function saveOwnRawProfileEdits(
         readRawProfileFields(head?.content ?? '{}'), changes);
       if (conflicts.length) throw Error('Changed in another client: ' + conflicts.join(', ') + '. Reload and review these fields.');
       const draft = buildRawProfileDraft(head, changes);
-      if (/nsec1/i.test(draft.content) || /nsec1/i.test(JSON.stringify(draft.tags)))
+      if (containsSecretKey(draft.content, draft.tags))
         throw Error('Remove the secret key before publishing your public profile.');
       const signed = verifiedProfile(await client.signEvent(structuredClone(draft)), pubkey);
       if (!signed || signed.content !== draft.content || signed.created_at !== draft.created_at ||
@@ -113,11 +137,15 @@ export function saveOwnRawProfileEdits(
         !('remoteAccepted' in receipt && receipt.remoteAccepted === true) &&
         ('accepted' in receipt || 'queued' in receipt || 'remoteAccepted' in receipt))
         throw Error('The updated profile was not accepted.');
-      accepted.set(client, signed);
+      let byPubkey = accepted.get(client);
+      if (!byPubkey) { byPubkey = new Map(); accepted.set(client, byPubkey); }
+      byPubkey.set(pubkey, signed);
       return structuredClone(signed);
     } finally { view.stop(); }
   };
-  const pending = (writes.get(client) ?? Promise.resolve()).then(operation);
-  writes.set(client, pending.catch(() => {}));
+  let queues = writes.get(client);
+  if (!queues) { queues = new Map(); writes.set(client, queues); }
+  const pending = (queues.get(pubkey) ?? Promise.resolve()).then(operation);
+  queues.set(pubkey, pending.catch(() => {}));
   return pending;
 }

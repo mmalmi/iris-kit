@@ -4,7 +4,7 @@ import {
   DEFAULT_COPY_RESET_MS,
   scheduleCopyReset,
   type CopyResetTimer,
-} from './clipboard';
+} from './clipboard.ts';
 
 export type MarkdownCopyTimerMap = Map<HTMLButtonElement, Exclude<CopyResetTimer, null>>;
 
@@ -20,8 +20,20 @@ const defaultOptions = {
   copiedLabel: 'Copied',
 };
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      default: return '&#39;';
+    }
+  });
+}
+
 export function markdownCopyButtonHtml(options: Pick<MarkdownCopyOptions, 'label'> = {}): string {
-  const label = options.label ?? defaultOptions.label;
+  const label = escapeHtml(options.label ?? defaultOptions.label);
   return `<button type="button" class="markdown-copy-button" aria-label="Copy code" title="Copy code"><span class="markdown-copy-button-label">${label}</span></button>`;
 }
 

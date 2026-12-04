@@ -147,6 +147,7 @@
       <div class="overflow-hidden rounded-2xl bg-surface-2 shadow-sm ring-1 ring-surface-3/80">
         {#each tabs as item, index (item.id)}
           <button
+            type="button"
             data-testid={`settings-nav-${item.id}`}
             onclick={() => selectTab(item.id)}
             aria-current={activeTab === item.id ? 'page' : undefined}
@@ -190,6 +191,7 @@
     <div class="w-full px-4 pb-8 pt-6 lg:px-8 lg:py-8">
       <div class="mb-6 lg:hidden">
         <button
+          type="button"
           class="inline-flex items-center gap-2 rounded-full bg-surface-2 px-3 py-2 text-sm font-medium text-text-1 transition-colors hover:bg-surface-3"
           onclick={openSettingsIndex}
         >
