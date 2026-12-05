@@ -1,15 +1,17 @@
 {
   "name": "@iris/release-tools",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "MIT",
   "private": true,
   "type": "module",
   "main": "./src/release.mjs",
   "exports": {
-    ".": "./src/release.mjs"
+    ".": "./src/release.mjs",
+    "./assetRetention": "./src/assetRetention.mjs"
   },
   "files": [
-    "src/release.mjs"
+    "src/release.mjs",
+    "src/assetRetention.mjs"
   ],
   "scripts": {
     "test": "node --test src/*.test.mjs"

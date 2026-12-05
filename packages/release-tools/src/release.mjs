@@ -2,6 +2,12 @@
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
+export {
+  HASHED_ASSET_PATTERN,
+  ensureMissingHashedAsset404,
+  isHashedAssetPath,
+  stageDeployAssets,
+} from './assetRetention.mjs';
 
 export function cloneValues(values) {
   return values ? [...values] : [];

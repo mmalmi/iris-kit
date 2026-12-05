@@ -71,6 +71,13 @@ writeFileSync(
     equalJsonValues,
     readRawProfileFields,
 } from "@iris/profile-events";
+import {
+    extractEntryModuleSrc,
+    installChunkRecovery,
+    loadWithChunkRecovery,
+    reloadIfAppUpdated,
+    reloadOnControllerChange,
+} from "@iris/svelte-ui/chunkRecovery";
 
 const draft = buildRawProfileDraft(null, { name: '"Alice"', count: "9007199254740995" }, 100);
 const fields = readRawProfileFields(draft.content);
@@ -78,12 +85,21 @@ if (fields.count !== "9007199254740995") throw new Error("profile-events runtime
 if (!equalJsonValues("1.000", "1")) throw new Error("profile-events equality mismatch");
 const diff = compareRawProfileEvents({ content: "{}", tags: [] }, draft);
 if (diff.fields.length !== 2) throw new Error("profile-events diff mismatch");
+if (extractEntryModuleSrc('<script type="module" src="/assets/index-12345678.js"></script>') !== "/assets/index-12345678.js") {
+    throw new Error("svelte-ui chunkRecovery mismatch");
+}
+if (typeof installChunkRecovery !== "function" || typeof loadWithChunkRecovery !== "function"
+    || typeof reloadIfAppUpdated !== "function" || typeof reloadOnControllerChange !== "function") {
+    throw new Error("svelte-ui chunkRecovery exports missing");
+}
 `,
 );
 writeFileSync(
     join(fixtureDir, "verify-runtime.mjs"),
     `import { createContactMemoryStore } from "@iris/svelte-ui/contactMemoryStore";
-import { createReleasePlan } from "@iris/release-tools";
+import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
+import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
+import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
 
 const values = new Map();
 const store = createContactMemoryStore({
@@ -94,7 +110,11 @@ store.remember("a".repeat(64), "b".repeat(64), "Bob");
 if (store.get("a".repeat(64), "b".repeat(64))?.accepted_name !== "Bob") {
     throw new Error("svelte-ui contactMemoryStore runtime mismatch");
 }
-if (typeof createReleasePlan !== "function") {
+if (extractEntryModuleSrc('<script type="module" src="/assets/index-abcdef12.js"></script>') !== "/assets/index-abcdef12.js") {
+    throw new Error("svelte-ui chunkRecovery runtime mismatch");
+}
+if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "function"
+    || typeof ensureMissingHashedAsset404 !== "function" || !isHashedAssetPath("/assets/app-12345678.js")) {
     throw new Error("release-tools runtime mismatch");
 }
 `,

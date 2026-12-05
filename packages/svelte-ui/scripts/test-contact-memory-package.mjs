@@ -14,12 +14,16 @@ try {
     import assert from 'node:assert/strict';
     import { emptyContactMemory, observeContactName } from '@iris/svelte-ui/contactMemory';
     import { createContactMemoryStore } from '@iris/svelte-ui/contactMemoryStore';
+    import { extractEntryModuleSrc, installChunkRecovery, reloadOnControllerChange } from '@iris/svelte-ui/chunkRecovery';
     assert.equal(observeContactName(emptyContactMemory(), 'Alice').accepted_name, 'Alice');
     const data = new Map();
     const store = createContactMemoryStore({getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v)});
     store.remember('a'.repeat(64), 'b'.repeat(64), 'Bob');
     assert.equal(store.get('a'.repeat(64), 'b'.repeat(64)).accepted_name, 'Bob');
-    console.log('Packed contact-memory imports pass in Node');
+    assert.equal(extractEntryModuleSrc('<script type="module" src="/assets/index-12345678.js"></script>'), '/assets/index-12345678.js');
+    assert.equal(typeof installChunkRecovery, 'function');
+    assert.equal(typeof reloadOnControllerChange, 'function');
+    console.log('Packed svelte-ui TS subpath imports pass in Node');
   `], {cwd: fixture, stdio: 'inherit'});
 } finally {
   rmSync(fixture, {recursive: true, force: true});

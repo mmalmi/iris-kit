@@ -40,6 +40,11 @@ and sign them without numeric conversion. An undefined edit removes the field.
 `formatRawProfileFields` formats the full object for a text editor.
 `compareRawProfileEvents` returns the exact previous and next text in its field changes.
 
+## Stale-chunk and deploy asset recovery
+
+- `@iris/svelte-ui/chunkRecovery` is a zero-dependency module (`installChunkRecovery`, `loadWithChunkRecovery`, `reloadIfAppUpdated`, `reloadOnControllerChange`) that listens to Vite's `vite:preloadError`, confirms the server actually serves a newer entry script before reloading once per release pair, and replaces sticky service-worker reload flags with a cooldown guard.
+- `@iris/release-tools/assetRetention` (`stageDeployAssets`, `isHashedAssetPath`, `ensureMissingHashedAsset404`) stages recent previous-release hashed JS/CSS chunks alongside `dist/` for Cloudflare deploys without modifying `dist/`, and prevents SPA fallbacks from returning HTML for missing hashed assets.
+
 ## Native web releases
 
 Launcher-facing release profiles set `nativeReleaseGate: true`. Set
