@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const destination = resolve(process.argv[2] ?? join(root, 'dist-runtime'));
 const runtimePackages = [
-  { dir: 'identity' },
+  { dir: 'identity', build: true },
   { dir: 'profile-events', build: true },
   { dir: 'hashtree-app' },
   { dir: 'svelte-ui', build: true },

@@ -1,5 +1,10 @@
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent, type Event, type EventTemplate } from 'nostr-tools';
-import { createNostrIdentitySignerFromCustom, type Nip07LikeSigner, type NostrIdentityEventSigner } from './signers.ts';
+
+export interface SharedLoginEventSigner {
+  readonly method: 'custom';
+  getPublicKey(): Promise<string>;
+  signEvent(draft: EventTemplate): Promise<Event>;
+}
 
 export const SHARED_LOGIN_PROTOCOL = 'iris-login-v1' as const;
 export const DEFAULT_SHARED_LOGIN_ORIGIN = 'https://login.iris.to';
@@ -37,7 +42,7 @@ export interface SharedLoginStorage {
   removeItem(key: string): void;
 }
 
-export interface SharedLoginNip07Signer extends Nip07LikeSigner {
+export interface SharedLoginNip07Signer {
   readonly expectedPubkey: string;
   getPublicKey(): Promise<string>;
   signEvent(draft: EventTemplate): Promise<Event>;
@@ -505,7 +510,7 @@ export interface SharedLoginClient {
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<Event>;
   createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer;
-  createEventSigner(expectedPubkey: string): NostrIdentityEventSigner;
+  createEventSigner(expectedPubkey: string): SharedLoginEventSigner;
   destroy(): void;
 }
 
@@ -659,6 +664,12 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
     });
   }
 
+  function isFrameAlive(): boolean {
+    if (!iframe) return false;
+    if ('isConnected' in iframe && iframe.isConnected === false) return false;
+    return Boolean(iframe.contentWindow);
+  }
+
   async function ensureConnected(timeoutMs = connectTimeoutMs, signal?: AbortSignal): Promise<void> {
     if (destroyed) {
       throw new SharedLoginUnavailableError('Shared login client has been closed.');
@@ -666,8 +677,11 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
     if (signal?.aborted) {
       throw new SharedLoginError('ABORTED', 'Shared login request cancelled.');
     }
-    if (connected && (iframe?.contentWindow ?? frameWindow)) {
+    if (connected && isFrameAlive()) {
       return;
+    }
+    if (iframe && !isFrameAlive()) {
+      teardownFrame();
     }
     if (!connectPromise) {
       connectPromise = (async () => {
@@ -888,13 +902,18 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       };
     },
 
-    createEventSigner(expectedPubkey: string): NostrIdentityEventSigner {
+    createEventSigner(expectedPubkey: string): SharedLoginEventSigner {
       const nip07 = client.createNip07Signer(expectedPubkey);
-      return createNostrIdentitySignerFromCustom({
+      return {
         method: 'custom',
         getPublicKey: () => nip07.getPublicKey(),
-        signEvent: (draft) => nip07.signEvent(draft),
-      });
+        signEvent: async (draft) => {
+          const verifiedPubkey = await nip07.getPublicKey();
+          const sanitized = sanitizeSharedLoginEventDraft(draft, verifiedPubkey);
+          const signed = await nip07.signEvent(sanitized);
+          return verifySharedLoginSignedEvent(signed, verifiedPubkey, sanitized);
+        },
+      };
     },
 
     destroy(): void {
@@ -1156,21 +1175,24 @@ export function createSharedLoginVault(
   };
 }
 
+export interface SharedLoginBridgeHostWindow {
+  readonly parent: unknown;
+  addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+}
+
 export interface SharedLoginBridgeHostOptions {
   vault: SharedLoginVault;
   allowedOrigins?: readonly string[];
-  win?: {
-    parent: unknown;
-    addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
-    removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
-  };
+  win?: SharedLoginBridgeHostWindow;
 }
 
 export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOptions) {
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS).map(normalizeOrigin),
   );
-  const hostWindow = options.win ?? (typeof window !== 'undefined' ? window : null);
+  const hostWindow: SharedLoginBridgeHostWindow | null = options.win
+    ?? (typeof window !== 'undefined' ? (window as unknown as SharedLoginBridgeHostWindow) : null);
 
   async function dispatch(
     request: SharedLoginBridgeRequest,
@@ -1297,11 +1319,12 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
 
     const callerOrigin = event.origin;
     const replyTarget = event.source as { postMessage?: (message: unknown, targetOrigin: string) => void } | null;
-    if (!replyTarget || typeof replyTarget.postMessage !== 'function') return;
+    const postReply = replyTarget?.postMessage;
+    if (typeof postReply !== 'function') return;
 
     void dispatch(data as SharedLoginBridgeRequest, callerOrigin).then((response) => {
       try {
-        replyTarget.postMessage(response, callerOrigin);
+        postReply.call(replyTarget, response, callerOrigin);
       } catch {
         // Parent frame navigated away before response could be posted.
       }

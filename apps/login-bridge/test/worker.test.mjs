@@ -27,7 +27,7 @@ test('redirects http to https with 308', async () => {
   assert.equal(response.headers.get('location'), 'https://login.iris.to/bridge');
 });
 
-test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP same-site, and no X-Frame-Options', async () => {
+test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross-origin, and no X-Frame-Options', async () => {
   const env = createMockEnv({ '/bridge.html': '<!doctype html><script type="module" src="/assets/bridge-abcdef12.js"></script>' });
   const response = await worker.fetch(new Request('https://login.iris.to/bridge'), env);
   assert.equal(response.status, 200);
@@ -37,7 +37,7 @@ test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP same-
   assert.ok(csp?.includes("script-src 'self'"));
   assert.equal(response.headers.get('x-frame-options'), null);
   assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
-  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-site');
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin');
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 

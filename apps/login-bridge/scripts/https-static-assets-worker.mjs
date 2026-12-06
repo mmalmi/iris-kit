@@ -96,7 +96,7 @@ export default {
         ['content-security-policy', buildCsp(ancestors)],
         ['x-frame-options', null],
         ['cross-origin-embedder-policy', 'require-corp'],
-        ['cross-origin-resource-policy', 'same-site'],
+        ['cross-origin-resource-policy', 'cross-origin'],
         ['cache-control', 'no-store'],
       ]);
     }

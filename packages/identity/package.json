@@ -55,14 +55,16 @@
     },
     "./sharedLogin": {
       "types": "./src/sharedLogin.ts",
-      "default": "./src/sharedLogin.ts"
+      "default": "./dist/sharedLogin.js"
     }
   },
   "files": [
-    "src"
+    "src",
+    "dist"
   ],
   "scripts": {
-    "test": "node --test src/*.test.mjs"
+    "build": "node ./scripts/build-dist.mjs",
+    "test": "pnpm build && node --test src/*.test.mjs"
   },
   "dependencies": {
     "nostr-tools": "2.23.5"

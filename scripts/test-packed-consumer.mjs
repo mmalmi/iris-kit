@@ -16,6 +16,7 @@ function packedPackage(pattern) {
     return join(packDir, matches[0]);
 }
 
+const identity = packedPackage(/^iris-identity-\d.*\.tgz$/);
 const profileEvents = packedPackage(/^iris-profile-events-\d.*\.tgz$/);
 const svelteUi = packedPackage(/^iris-svelte-ui-\d.*\.tgz$/);
 const releaseTools = packedPackage(/^iris-release-tools-\d.*\.tgz$/);
@@ -28,6 +29,7 @@ writeFileSync(
             private: true,
             type: "module",
             dependencies: {
+                "@iris/identity": `file:${identity}`,
                 "@iris/profile-events": `file:${profileEvents}`,
                 "@iris/svelte-ui": `file:${svelteUi}`,
                 "@iris/release-tools": `file:${releaseTools}`,
@@ -72,6 +74,10 @@ writeFileSync(
     readRawProfileFields,
 } from "@iris/profile-events";
 import {
+    parseSharedLoginParam,
+    stripSharedLoginParamFromUrl,
+} from "@iris/identity/sharedLogin";
+import {
     extractEntryModuleSrc,
     installChunkRecovery,
     loadWithChunkRecovery,
@@ -92,12 +98,19 @@ if (typeof installChunkRecovery !== "function" || typeof loadWithChunkRecovery !
     || typeof reloadIfAppUpdated !== "function" || typeof reloadOnControllerChange !== "function") {
     throw new Error("svelte-ui chunkRecovery exports missing");
 }
+if (parseSharedLoginParam("https://social.iris.to/?irisLogin=1") !== true) {
+    throw new Error("identity sharedLogin param mismatch");
+}
+if (stripSharedLoginParamFromUrl("https://video.iris.to/?a=1&irisLogin=1#/users") !== "/?a=1#/users") {
+    throw new Error("identity sharedLogin strip mismatch");
+}
 `,
 );
 writeFileSync(
     join(fixtureDir, "verify-runtime.mjs"),
     `import { createContactMemoryStore } from "@iris/svelte-ui/contactMemoryStore";
 import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
+import { parseSharedLoginParam } from "@iris/identity/sharedLogin";
 import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
 import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
 
@@ -116,6 +129,9 @@ if (extractEntryModuleSrc('<script type="module" src="/assets/index-abcdef12.js"
 if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "function"
     || typeof ensureMissingHashedAsset404 !== "function" || !isHashedAssetPath("/assets/app-12345678.js")) {
     throw new Error("release-tools runtime mismatch");
+}
+if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false) {
+    throw new Error("identity sharedLogin runtime mismatch");
 }
 `,
 );
