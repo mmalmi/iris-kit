@@ -1,6 +1,22 @@
 const DEFAULT_ALLOWED_FRAME_ANCESTORS = [
   'https://social.iris.to',
   'https://video.iris.to',
+  'https://chat.iris.to',
+  'https://meet.iris.to',
+  'https://audio.iris.to',
+  'https://boards.iris.to',
+  'https://calendar.iris.to',
+  'https://contacts.iris.to',
+  'https://git.iris.to',
+  'https://maps.iris.to',
+  'https://market.iris.to',
+  'https://nostreddit.iris.to',
+  'https://graph.iris.to',
+  'https://appstore.iris.to',
+  'https://enshittifier.iris.to',
+  'https://groups.iris.to',
+  'https://iris.to',
+  'https://drive.iris.to',
 ];
 
 function forwardedScheme(request) {

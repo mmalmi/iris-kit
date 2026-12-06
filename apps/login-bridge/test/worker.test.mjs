@@ -33,7 +33,9 @@ test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross
   const response = await worker.fetch(new Request('https://login.iris.to/bridge'), env);
   assert.equal(response.status, 200);
   const csp = response.headers.get('content-security-policy');
-  assert.ok(csp?.includes('frame-ancestors https://social.iris.to https://video.iris.to'));
+  assert.ok(csp?.includes('frame-ancestors https://social.iris.to https://video.iris.to https://chat.iris.to'));
+  assert.ok(csp?.includes('https://meet.iris.to'));
+  assert.ok(csp?.includes('https://market.iris.to'));
   assert.ok(csp?.includes("connect-src 'none'"));
   assert.ok(csp?.includes("script-src 'self'"));
   assert.equal(response.headers.get('x-frame-options'), null);

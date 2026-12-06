@@ -130,10 +130,37 @@ function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, 
   };
 }
 
-test('URL flag defaults off, persists opt-in/opt-out, and preserves deep links, other query params, and hash routes', () => {
+test('enabled by default on allowed *.iris.to origins, off on non-allowed origins, persists opt-out/opt-in, and preserves URLs', () => {
   const storage = createMemoryStorage();
+  // Allowed *.iris.to origins default ON with no query flag
+  assert.equal(isSharedLoginEnabled(storage, { origin: 'https://social.iris.to' }), true);
+  assert.equal(isSharedLoginEnabled(storage, { origin: 'https://chat.iris.to' }), true);
+  assert.equal(isSharedLoginEnabled(storage, { origin: 'https://video.iris.to' }), true);
+  // Non-allowed origins (localhost / htree / unknown) default OFF unless opted in
+  assert.equal(isSharedLoginEnabled(storage, { origin: 'http://127.0.0.1:4173' }), false);
   assert.equal(isSharedLoginEnabled(storage), false);
 
+  // Explicit opt-out on an allowed origin persists '0' across reloads
+  let replacedOff = null;
+  const disabled = applySharedLoginFlag({
+    href: 'https://social.iris.to/npub1abc?tab=replies&irisLogin=0#section',
+    storage,
+    replaceUrl: (next) => { replacedOff = next; },
+  });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.flagFromUrl, false);
+  assert.equal(isSharedLoginEnabled(storage, { origin: 'https://social.iris.to' }), false);
+  assert.equal(replacedOff, '/npub1abc?tab=replies#section');
+
+  // Reload without query param keeps opt-out remembered even on an allowed origin
+  const reloadedOff = applySharedLoginFlag({
+    href: 'https://social.iris.to/npub1abc?tab=replies#section',
+    storage,
+  });
+  assert.equal(reloadedOff.enabled, false);
+  assert.equal(reloadedOff.flagFromUrl, null);
+
+  // Explicit opt-in re-enables and preserves deep links, other query params, and hash routes
   let replaced = null;
   const enabled = applySharedLoginFlag({
     href: 'https://video.iris.to/watch?foo=bar&irisLogin=1&baz=2#/npub1abc/my-video?t=42',
@@ -142,7 +169,7 @@ test('URL flag defaults off, persists opt-in/opt-out, and preserves deep links, 
   });
   assert.equal(enabled.enabled, true);
   assert.equal(enabled.flagFromUrl, true);
-  assert.equal(isSharedLoginEnabled(storage), true);
+  assert.equal(isSharedLoginEnabled(storage, { origin: 'https://video.iris.to' }), true);
   assert.equal(replaced, '/watch?foo=bar&baz=2#/npub1abc/my-video?t=42');
 
   // Reload without query param keeps opt-in remembered.
@@ -152,18 +179,6 @@ test('URL flag defaults off, persists opt-in/opt-out, and preserves deep links, 
   });
   assert.equal(reloaded.enabled, true);
   assert.equal(reloaded.flagFromUrl, null);
-
-  // Explicit opt-out disables it and preserves deep link/hash.
-  let replacedOff = null;
-  const disabled = applySharedLoginFlag({
-    href: 'https://social.iris.to/npub1abc?tab=replies&irisLogin=0#section',
-    storage,
-    replaceUrl: (next) => { replacedOff = next; },
-  });
-  assert.equal(disabled.enabled, false);
-  assert.equal(disabled.flagFromUrl, false);
-  assert.equal(isSharedLoginEnabled(storage), false);
-  assert.equal(replacedOff, '/npub1abc?tab=replies#section');
 
   // Also supports hash query parameter form.
   assert.equal(parseSharedLoginParam('https://video.iris.to/#/users?foo=1&irisLogin=1'), true);
@@ -237,11 +252,19 @@ test('bridge enforces exact origin and sending window in both directions, keeps 
   assert.equal(verifyEvent(signed), true);
   assert.equal(signed.content, draft.content);
 
-  // EventSigner wrapper also works identically.
+  // EventSigner wrapper also works identically, including NIP-44 encrypt/decrypt.
   const eventSigner = client.createEventSigner(alice1.pubkey);
   const signed2 = await eventSigner.signEvent(draft);
   assert.equal(signed2.pubkey, alice1.pubkey);
   assert.equal(verifyEvent(signed2), true);
+
+  const bob = await client.createAccount({ name: 'Bob' });
+  const ciphertext = await nip07.nip44.encrypt(bob.pubkey, 'secret hello via shared login');
+  assert.notEqual(ciphertext, 'secret hello via shared login');
+  const decryptedByBob = await client.nip44Decrypt(bob.pubkey, alice1.pubkey, ciphertext);
+  assert.equal(decryptedByBob, 'secret hello via shared login');
+  const selfCiphertext = await eventSigner.nip44Encrypt(alice1.pubkey, 'self-note');
+  assert.equal(await eventSigner.nip44Decrypt(alice1.pubkey, selfCiphertext), 'self-note');
 
   // Unlisted origin is ignored by the bridge host even if it sends valid protocol messages.
   const rogueReplies = [];

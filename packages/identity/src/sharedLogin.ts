@@ -1,9 +1,11 @@
-import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent, type Event, type EventTemplate } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, verifyEvent, type Event, type EventTemplate } from 'nostr-tools';
 
 export interface SharedLoginEventSigner {
   readonly method: 'custom';
   getPublicKey(): Promise<string>;
   signEvent(draft: EventTemplate): Promise<Event>;
+  nip44Encrypt(recipientPubkey: string, plaintext: string): Promise<string>;
+  nip44Decrypt(senderPubkey: string, ciphertext: string): Promise<string>;
 }
 
 export const SHARED_LOGIN_PROTOCOL = 'iris-login-v1' as const;
@@ -12,6 +14,22 @@ export const DEFAULT_SHARED_LOGIN_BRIDGE_PATH = '/bridge';
 export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
   'https://social.iris.to',
   'https://video.iris.to',
+  'https://chat.iris.to',
+  'https://meet.iris.to',
+  'https://audio.iris.to',
+  'https://boards.iris.to',
+  'https://calendar.iris.to',
+  'https://contacts.iris.to',
+  'https://git.iris.to',
+  'https://maps.iris.to',
+  'https://market.iris.to',
+  'https://nostreddit.iris.to',
+  'https://graph.iris.to',
+  'https://appstore.iris.to',
+  'https://enshittifier.iris.to',
+  'https://groups.iris.to',
+  'https://iris.to',
+  'https://drive.iris.to',
 ] as const;
 
 export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';
@@ -26,6 +44,7 @@ export const DEFAULT_SHARED_LOGIN_CHUNK_BYTES = 1024 * 1024;
 const HEX_PUBKEY_PATTERN = /^[0-9a-f]{64}$/;
 const BLOB_NAMESPACE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MAX_BLOB_SOURCE_LENGTH = 128;
+const MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH = 256 * 1024;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3_500;
 const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 const MAX_DISPLAY_NAME_LENGTH = 80;
@@ -53,6 +72,10 @@ export interface SharedLoginNip07Signer {
   readonly expectedPubkey: string;
   getPublicKey(): Promise<string>;
   signEvent(draft: EventTemplate): Promise<Event>;
+  readonly nip44: {
+    encrypt(recipientPubkey: string, plaintext: string): Promise<string>;
+    decrypt(senderPubkey: string, ciphertext: string): Promise<string>;
+  };
 }
 
 export type SharedLoginErrorCode =
@@ -201,15 +224,62 @@ export function stripSharedLoginParamFromUrl(href: string): string {
 
 let sessionEnabledOverride: boolean | null = null;
 
-export function isSharedLoginEnabled(storage: SharedLoginStorage | null = defaultStorage()): boolean {
-  if (!storage) {
-    return sessionEnabledOverride === true;
-  }
+function defaultWindowOrigin(): string | null {
   try {
-    return storage.getItem(IRIS_LOGIN_ENABLED_STORAGE_KEY) === '1';
+    return typeof window !== 'undefined' && typeof window.location?.origin === 'string'
+      ? window.location.origin
+      : null;
   } catch {
-    return sessionEnabledOverride === true;
+    return null;
   }
+}
+
+export function isDefaultSharedLoginOrigin(
+  origin: string | null | undefined = defaultWindowOrigin(),
+  allowedOrigins: readonly string[] = DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS,
+): boolean {
+  if (!origin) return false;
+  let normalized: string;
+  try {
+    normalized = normalizeOrigin(origin);
+  } catch {
+    return false;
+  }
+  for (const candidate of allowedOrigins) {
+    try {
+      if (normalizeOrigin(candidate) === normalized) return true;
+    } catch {
+      // Ignore invalid allowlist entry.
+    }
+  }
+  return false;
+}
+
+export interface SharedLoginEnabledOptions {
+  origin?: string | null;
+  allowedOrigins?: readonly string[];
+  defaultEnabled?: boolean;
+}
+
+export function isSharedLoginEnabled(
+  storage: SharedLoginStorage | null = defaultStorage(),
+  options: SharedLoginEnabledOptions = {},
+): boolean {
+  if (storage) {
+    try {
+      const stored = storage.getItem(IRIS_LOGIN_ENABLED_STORAGE_KEY);
+      if (stored === '1') return true;
+      if (stored === '0') return false;
+    } catch {
+      if (sessionEnabledOverride !== null) return sessionEnabledOverride;
+    }
+  } else if (sessionEnabledOverride !== null) {
+    return sessionEnabledOverride;
+  }
+  if (typeof options.defaultEnabled === 'boolean') {
+    return options.defaultEnabled;
+  }
+  return isDefaultSharedLoginOrigin(options.origin, options.allowedOrigins);
 }
 
 export interface ApplySharedLoginFlagOptions {
@@ -217,6 +287,9 @@ export interface ApplySharedLoginFlagOptions {
   storage?: SharedLoginStorage | null;
   replaceUrl?: (nextRelativeUrl: string) => void;
   stripParam?: boolean;
+  origin?: string | null;
+  allowedOrigins?: readonly string[];
+  defaultEnabled?: boolean;
 }
 
 export interface ApplySharedLoginFlagResult {
@@ -230,18 +303,27 @@ export function applySharedLoginFlag(
 ): ApplySharedLoginFlagResult {
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const href = options.href ?? (typeof window !== 'undefined' ? window.location.href : '');
-  const previous = isSharedLoginEnabled(storage);
+  let origin = options.origin;
+  if (origin === undefined && href) {
+    try {
+      origin = new URL(href).origin;
+    } catch {
+      origin = null;
+    }
+  }
+  const enabledOptions: SharedLoginEnabledOptions = {
+    origin,
+    allowedOrigins: options.allowedOrigins,
+    defaultEnabled: options.defaultEnabled,
+  };
+  const previous = isSharedLoginEnabled(storage, enabledOptions);
   const flagFromUrl = href ? parseSharedLoginParam(href) : null;
 
   let persisted = false;
   if (flagFromUrl !== null) {
     try {
       if (storage) {
-        if (flagFromUrl) {
-          storage.setItem(IRIS_LOGIN_ENABLED_STORAGE_KEY, '1');
-        } else {
-          storage.removeItem(IRIS_LOGIN_ENABLED_STORAGE_KEY);
-        }
+        storage.setItem(IRIS_LOGIN_ENABLED_STORAGE_KEY, flagFromUrl ? '1' : '0');
         persisted = true;
         sessionEnabledOverride = null;
       } else {
@@ -627,6 +709,8 @@ export type SharedLoginBridgeMethod =
   | 'updateAccountMetadata'
   | 'getPublicKey'
   | 'signEvent'
+  | 'nip44Encrypt'
+  | 'nip44Decrypt'
   | 'blockHas'
   | 'blockGet'
   | 'blockPut'
@@ -685,6 +769,18 @@ export interface SharedLoginClient {
     draft: EventTemplate,
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<Event>;
+  nip44Encrypt(
+    expectedPubkey: string,
+    recipientPubkey: string,
+    plaintext: string,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<string>;
+  nip44Decrypt(
+    expectedPubkey: string,
+    senderPubkey: string,
+    ciphertext: string,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<string>;
   createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer;
   createEventSigner(expectedPubkey: string): SharedLoginEventSigner;
   blockHas(
@@ -1101,6 +1197,46 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       return verifySharedLoginSignedEvent(result.event, normalizedExpected, sanitizedDraft);
     },
 
+    async nip44Encrypt(expectedPubkey, recipientPubkey, plaintext, optionsArg = {}): Promise<string> {
+      const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
+      const normalizedRecipient = normalizeSharedLoginPubkey(recipientPubkey);
+      if (!normalizedExpected || !normalizedRecipient) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Pubkeys must be 64-char hex.');
+      }
+      if (typeof plaintext !== 'string' || plaintext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 plaintext.');
+      }
+      const result = await request(
+        'nip44Encrypt',
+        { pubkey: normalizedExpected, recipientPubkey: normalizedRecipient, plaintext },
+        optionsArg,
+      );
+      if (typeof result.ciphertext !== 'string' || !result.ciphertext) {
+        throw new SharedLoginError('SIGNING_FAILED', 'Shared login returned invalid NIP-44 ciphertext.');
+      }
+      return result.ciphertext;
+    },
+
+    async nip44Decrypt(expectedPubkey, senderPubkey, ciphertext, optionsArg = {}): Promise<string> {
+      const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
+      const normalizedSender = normalizeSharedLoginPubkey(senderPubkey);
+      if (!normalizedExpected || !normalizedSender) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Pubkeys must be 64-char hex.');
+      }
+      if (typeof ciphertext !== 'string' || !ciphertext || ciphertext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 ciphertext.');
+      }
+      const result = await request(
+        'nip44Decrypt',
+        { pubkey: normalizedExpected, senderPubkey: normalizedSender, ciphertext },
+        optionsArg,
+      );
+      if (typeof result.plaintext !== 'string') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Shared login returned invalid NIP-44 plaintext.');
+      }
+      return result.plaintext;
+    },
+
     createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer {
       const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
       if (!normalizedExpected) {
@@ -1110,6 +1246,10 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
         expectedPubkey: normalizedExpected,
         getPublicKey: () => client.getPublicKey(normalizedExpected),
         signEvent: (draft) => client.signEvent(normalizedExpected, draft),
+        nip44: {
+          encrypt: (recipientPubkey, plaintext) => client.nip44Encrypt(normalizedExpected, recipientPubkey, plaintext),
+          decrypt: (senderPubkey, ciphertext) => client.nip44Decrypt(normalizedExpected, senderPubkey, ciphertext),
+        },
       };
     },
 
@@ -1124,6 +1264,8 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
           const signed = await nip07.signEvent(sanitized);
           return verifySharedLoginSignedEvent(signed, verifiedPubkey, sanitized);
         },
+        nip44Encrypt: (recipientPubkey, plaintext) => nip07.nip44.encrypt(recipientPubkey, plaintext),
+        nip44Decrypt: (senderPubkey, ciphertext) => nip07.nip44.decrypt(senderPubkey, ciphertext),
       };
     },
 
@@ -1363,6 +1505,8 @@ export interface SharedLoginVault {
   removeIdentity(pubkey: string): Promise<boolean>;
   hasIdentity(pubkey: string): Promise<boolean>;
   signEventForPubkey(pubkey: string, draft: EventTemplate): Promise<Event>;
+  nip44EncryptForPubkey(pubkey: string, recipientPubkey: string, plaintext: string): Promise<string>;
+  nip44DecryptForPubkey(pubkey: string, senderPubkey: string, ciphertext: string): Promise<string>;
 }
 
 function validateStoredIdentity(value: unknown): StoredSharedLoginIdentity | null {
@@ -1578,6 +1722,66 @@ export function createSharedLoginVault(
       const signed = finalizeEvent(cleanDraft, secretKey);
       return verifySharedLoginSignedEvent(signed, normalizedPubkey, cleanDraft);
     },
+
+    async nip44EncryptForPubkey(pubkey: string, recipientPubkey: string, plaintext: string): Promise<string> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      const normalizedRecipient = normalizeSharedLoginPubkey(recipientPubkey);
+      if (!normalizedPubkey || !normalizedRecipient) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+      }
+      if (typeof plaintext !== 'string' || plaintext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 plaintext.');
+      }
+      const identities = await readValidated();
+      const identity = identities.find((item) => item.pubkey === normalizedPubkey);
+      if (!identity) {
+        throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
+      }
+      const decoded = nip19.decode(identity.nsec);
+      if (decoded.type !== 'nsec') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
+      }
+      const secretKey = decoded.data as Uint8Array;
+      if (getPublicKey(secretKey).toLowerCase() !== normalizedPubkey) {
+        throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key mismatch.');
+      }
+      try {
+        const conversationKey = nip44.v2.utils.getConversationKey(secretKey, normalizedRecipient);
+        return nip44.v2.encrypt(plaintext, conversationKey);
+      } catch {
+        throw new SharedLoginError('SIGNING_FAILED', 'NIP-44 encryption failed.');
+      }
+    },
+
+    async nip44DecryptForPubkey(pubkey: string, senderPubkey: string, ciphertext: string): Promise<string> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      const normalizedSender = normalizeSharedLoginPubkey(senderPubkey);
+      if (!normalizedPubkey || !normalizedSender) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+      }
+      if (typeof ciphertext !== 'string' || !ciphertext || ciphertext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 ciphertext.');
+      }
+      const identities = await readValidated();
+      const identity = identities.find((item) => item.pubkey === normalizedPubkey);
+      if (!identity) {
+        throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
+      }
+      const decoded = nip19.decode(identity.nsec);
+      if (decoded.type !== 'nsec') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
+      }
+      const secretKey = decoded.data as Uint8Array;
+      if (getPublicKey(secretKey).toLowerCase() !== normalizedPubkey) {
+        throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key mismatch.');
+      }
+      try {
+        const conversationKey = nip44.v2.utils.getConversationKey(secretKey, normalizedSender);
+        return nip44.v2.decrypt(ciphertext, conversationKey);
+      } catch {
+        throw new SharedLoginError('SIGNING_FAILED', 'NIP-44 decryption failed.');
+      }
+    },
   };
 }
 
@@ -1715,6 +1919,54 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
               id,
               ok: true,
               result: { event: signed },
+            },
+            transfer: [],
+          };
+        }
+        case 'nip44Encrypt': {
+          const params = request.params ?? {};
+          if (
+            typeof params.pubkey !== 'string'
+            || typeof params.recipientPubkey !== 'string'
+            || typeof params.plaintext !== 'string'
+          ) {
+            throw new SharedLoginError('INVALID_REQUEST', 'NIP-44 encryption requires pubkey, recipientPubkey, and plaintext.');
+          }
+          const ciphertext = await options.vault.nip44EncryptForPubkey(
+            params.pubkey,
+            params.recipientPubkey,
+            params.plaintext,
+          );
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { ciphertext },
+            },
+            transfer: [],
+          };
+        }
+        case 'nip44Decrypt': {
+          const params = request.params ?? {};
+          if (
+            typeof params.pubkey !== 'string'
+            || typeof params.senderPubkey !== 'string'
+            || typeof params.ciphertext !== 'string'
+          ) {
+            throw new SharedLoginError('INVALID_REQUEST', 'NIP-44 decryption requires pubkey, senderPubkey, and ciphertext.');
+          }
+          const plaintext = await options.vault.nip44DecryptForPubkey(
+            params.pubkey,
+            params.senderPubkey,
+            params.ciphertext,
+          );
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { plaintext },
             },
             transfer: [],
           };
