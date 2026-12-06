@@ -10,7 +10,7 @@
   },
   "packageManager": "pnpm@10.24.0",
   "scripts": {
-    "test": "pnpm verify:dependency-lock && pnpm --filter @iris/profile-events test && pnpm --filter @iris/identity test && pnpm --filter @iris/svelte-ui test && pnpm --filter @iris/hashtree-app test && pnpm --filter @iris/release-tools test && pnpm test:login-bridge && pnpm test:packed-consumer",
+    "test": "pnpm verify:dependency-lock && pnpm --filter @iris/profile-events test && pnpm --filter @iris/nostr-content test && pnpm --filter @iris/identity test && pnpm --filter @iris/svelte-ui test && pnpm --filter @iris/hashtree-app test && pnpm --filter @iris/release-tools test && pnpm test:login-bridge && pnpm test:packed-consumer",
     "build:login-bridge": "pnpm exec vite build --config apps/login-bridge/vite.config.ts",
     "test:login-bridge": "node --test apps/login-bridge/test/*.test.mjs && pnpm run build:login-bridge",
     "deploy:login-bridge": "pnpm run test:login-bridge && node apps/login-bridge/scripts/deploy-worker-assets.mjs",

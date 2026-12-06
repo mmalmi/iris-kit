@@ -1,5 +1,9 @@
 # Changelog
 
+## runtime-v0.2.24
+
+- Release `@iris/nostr-content` 0.1.0: zero-dependency shared Nostr mention (`nostr:` and `@npub1...`/`@nprofile1...`), NIP-19/NIP-21/NIP-27 reference, URL/media/YouTube/Hashtree embed, NIP-92 `imeta`, NIP-30 custom emoji, BlurHash, and content tokenizer helpers.
+
 ## runtime-v0.2.21
 
 - Release `@iris/identity` 0.5.0 with the URL-activated shared Nostr login adapter (`@iris/identity/sharedLogin`) and add the `login.iris.to` iframe signer bridge and backup UI (`apps/login-bridge`).

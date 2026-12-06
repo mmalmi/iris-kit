@@ -18,6 +18,7 @@ function packedPackage(pattern) {
 
 const identity = packedPackage(/^iris-identity-\d.*\.tgz$/);
 const profileEvents = packedPackage(/^iris-profile-events-\d.*\.tgz$/);
+const nostrContent = packedPackage(/^iris-nostr-content-\d.*\.tgz$/);
 const svelteUi = packedPackage(/^iris-svelte-ui-\d.*\.tgz$/);
 const releaseTools = packedPackage(/^iris-release-tools-\d.*\.tgz$/);
 
@@ -31,6 +32,7 @@ writeFileSync(
             dependencies: {
                 "@iris/identity": `file:${identity}`,
                 "@iris/profile-events": `file:${profileEvents}`,
+                "@iris/nostr-content": `file:${nostrContent}`,
                 "@iris/svelte-ui": `file:${svelteUi}`,
                 "@iris/release-tools": `file:${releaseTools}`,
                 typescript: "5.9.3",
@@ -74,6 +76,12 @@ writeFileSync(
     readRawProfileFields,
 } from "@iris/profile-events";
 import {
+    encodeNpub,
+    findNostrReferenceMatches,
+    parseNostrProfileInput,
+    tokenizeNostrContent,
+} from "@iris/nostr-content";
+import {
     parseSharedLoginParam,
     stripSharedLoginParamFromUrl,
 } from "@iris/identity/sharedLogin";
@@ -104,6 +112,19 @@ if (parseSharedLoginParam("https://social.iris.to/?irisLogin=1") !== true) {
 if (stripSharedLoginParamFromUrl("https://video.iris.to/?a=1&irisLogin=1#/users") !== "/?a=1#/users") {
     throw new Error("identity sharedLogin strip mismatch");
 }
+const sampleHex = "a".repeat(64);
+const sampleNpub = encodeNpub(sampleHex);
+if (parseNostrProfileInput("@" + sampleNpub)?.pubkey !== sampleHex) {
+    throw new Error("nostr-content @npub profile parse mismatch");
+}
+const refMatches = findNostrReferenceMatches("gm @" + sampleNpub + "!");
+if (refMatches.length !== 1 || refMatches[0]?.kind !== "mention") {
+    throw new Error("nostr-content reference match mismatch");
+}
+const tokens = tokenizeNostrContent("hi @" + sampleNpub);
+if (tokens.length !== 2 || tokens[1]?.type !== "mention") {
+    throw new Error("nostr-content tokenize mismatch");
+}
 `,
 );
 writeFileSync(
@@ -113,6 +134,8 @@ import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
 import { parseSharedLoginParam } from "@iris/identity/sharedLogin";
 import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
 import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
+import { encodeNpub, tokenizeNostrContent } from "@iris/nostr-content";
+import { isValidBlurhash } from "@iris/nostr-content/blurhash";
 
 const values = new Map();
 const store = createContactMemoryStore({
@@ -132,6 +155,10 @@ if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "fun
 }
 if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false) {
     throw new Error("identity sharedLogin runtime mismatch");
+}
+const runtimeNpub = encodeNpub("b".repeat(64));
+if (tokenizeNostrContent("@" + runtimeNpub)[0]?.type !== "mention" || !isValidBlurhash("LEHV6nWB2yk8pyo0adR*.7kCMdnj")) {
+    throw new Error("nostr-content runtime mismatch");
 }
 `,
 );
@@ -154,7 +181,7 @@ try {
         stdio: "inherit",
     });
     process.stdout.write(
-        `Packed NodeNext consumer passed: ${basename(profileEvents)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
+        `Packed NodeNext consumer passed: ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
     );
     if (process.env.IRIS_KIT_KEEP_CONSUMER !== "1") rmSync(fixtureDir, { recursive: true, force: true });
 } catch (error) {

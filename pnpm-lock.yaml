@@ -46,6 +46,15 @@ importers:
         specifier: 8.22.0
         version: 8.22.0
 
+  packages/nostr-content:
+    devDependencies:
+      nostr-tools:
+        specifier: 2.23.5
+        version: 2.23.5(typescript@5.9.3)
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   packages/profile-events:
     devDependencies:
       typescript:

@@ -7,6 +7,7 @@ Source: <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acnt
 ## Packages
 
 - `@iris/profile-events`: dependency-free helpers for editing a Nostr profile and comparing signed profile and follow-list payloads.
+- `@iris/nostr-content`: dependency-free Nostr mention (`nostr:` and `@npub1...`/`@nprofile1...`), NIP-19/NIP-21/NIP-27 reference, URL/media/YouTube/Hashtree embed, NIP-92 `imeta`, NIP-30 custom emoji, BlurHash, and content tokenizer helpers.
 - `@iris/identity`: shared NostrIdentity key, session, device-approval, and NIP-46 remote-signer helpers.
 - `@iris/svelte-ui`: shared Svelte identity UI.
 - `@iris/release-tools`: release helpers used by standalone web apps.

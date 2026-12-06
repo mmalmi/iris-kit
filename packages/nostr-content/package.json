@@ -1,0 +1,46 @@
+{
+  "name": "@iris/nostr-content",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Zero-dependency Nostr mention, NIP-19/NIP-21/NIP-27 reference, embed, imeta, custom emoji, and BlurHash helpers.",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bech32": {
+      "types": "./dist/bech32.d.ts",
+      "default": "./dist/bech32.js"
+    },
+    "./references": {
+      "types": "./dist/references.d.ts",
+      "default": "./dist/references.js"
+    },
+    "./embeds": {
+      "types": "./dist/embeds.d.ts",
+      "default": "./dist/embeds.js"
+    },
+    "./emoji": {
+      "types": "./dist/emoji.d.ts",
+      "default": "./dist/emoji.js"
+    },
+    "./blurhash": {
+      "types": "./dist/blurhash.d.ts",
+      "default": "./dist/blurhash.js"
+    },
+    "./parser": {
+      "types": "./dist/parser.d.ts",
+      "default": "./dist/parser.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm build && node --test test.mjs"
+  },
+  "devDependencies": {
+    "nostr-tools": "2.23.5",
+    "typescript": "5.9.3"
+  }
+}

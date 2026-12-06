@@ -8,6 +8,7 @@ const destination = resolve(process.argv[2] ?? join(root, 'dist-runtime'));
 const runtimePackages = [
   { dir: 'identity', build: true },
   { dir: 'profile-events', build: true },
+  { dir: 'nostr-content', build: true },
   { dir: 'hashtree-app' },
   { dir: 'svelte-ui', build: true },
   { dir: 'release-tools' },
