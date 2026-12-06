@@ -1,17 +1,35 @@
 {
   "name": "@iris/release-tools",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "type": "module",
   "main": "./src/release.mjs",
   "exports": {
     ".": "./src/release.mjs",
-    "./assetRetention": "./src/assetRetention.mjs"
+    "./assetRetention": "./src/assetRetention.mjs",
+    "./cloudflare": "./src/cloudflare.mjs",
+    "./deployWorkerAssets": "./src/deployWorkerAssets.mjs",
+    "./graphPolicyRelay": "./src/graphPolicyRelay.mjs",
+    "./hashtreePaths": "./src/hashtreePaths.mjs",
+    "./isolatedBrowser": {
+      "types": "./src/isolatedBrowser.d.ts",
+      "default": "./src/isolatedBrowser.mjs"
+    },
+    "./staticAssetsWorker": "./src/staticAssetsWorker.mjs",
+    "./verifyDependencyLock": "./src/verifyDependencyLock.mjs"
   },
   "files": [
     "src/release.mjs",
-    "src/assetRetention.mjs"
+    "src/assetRetention.mjs",
+    "src/cloudflare.mjs",
+    "src/deployWorkerAssets.mjs",
+    "src/graphPolicyRelay.mjs",
+    "src/hashtreePaths.mjs",
+    "src/isolatedBrowser.mjs",
+    "src/isolatedBrowser.d.ts",
+    "src/staticAssetsWorker.mjs",
+    "src/verifyDependencyLock.mjs"
   ],
   "scripts": {
     "test": "node --test src/*.test.mjs"

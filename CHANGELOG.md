@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.26
+
+- Release `@iris/hashtree-app` 0.2.0: consolidate shared Hashtree web app runtime modules (`playableMedia`, `htreeDebug`, `swFileRequest`, `sequentialStreamWriter` with reader cancellation propagation, `swWorkerPort` with event-driven wakeup, `swResponseHeaders`, `swFileBridge`, `transportUsage` with batched idle-free writes and custom storage keys, and `router`).
+- Release `@iris/release-tools` 0.2.0: consolidate shared release and test harness helpers (`cloudflare`, `deployWorkerAssets`, `staticAssetsWorker`, `hashtreePaths`, `isolatedBrowser`, `graphPolicyRelay`, `verifyDependencyLock`).
+
 ## runtime-v0.2.24
 
 - Release `@iris/nostr-content` 0.1.0: zero-dependency shared Nostr mention (`nostr:` and `@npub1...`/`@nprofile1...`), NIP-19/NIP-21/NIP-27 reference, URL/media/YouTube/Hashtree embed, NIP-92 `imeta`, NIP-30 custom emoji, BlurHash, and content tokenizer helpers.

@@ -10,8 +10,8 @@ Source: <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acnt
 - `@iris/nostr-content`: dependency-free Nostr mention (`nostr:` and `@npub1...`/`@nprofile1...`), NIP-19/NIP-21/NIP-27 reference, URL/media/YouTube/Hashtree embed, NIP-92 `imeta`, NIP-30 custom emoji, BlurHash, and content tokenizer helpers.
 - `@iris/identity`: shared NostrIdentity key, session, device-approval, and NIP-46 remote-signer helpers.
 - `@iris/svelte-ui`: shared Svelte identity UI.
-- `@iris/release-tools`: release helpers used by standalone web apps.
-- `@iris/hashtree-app`: shared Hashtree app helpers and small UI components.
+- `@iris/release-tools`: release, Cloudflare static-asset worker/deploy, lockfile verification, Hashtree path, deny-proxy isolated browser, and Negentropy graph-policy relay helpers used by standalone web apps.
+- `@iris/hashtree-app`: shared Hashtree app runtime helpers (service worker file bridge, response header hardening, stream writer, playable media classification/sniffing, transport usage ledger, hash router, debug logging, relays, profile edits) and small Svelte 5 UI components.
 
 App-specific routing, profile fetching, badges, media behavior, and release scripts stay in the app repos unless they become broadly reusable.
 

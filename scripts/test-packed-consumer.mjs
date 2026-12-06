@@ -92,6 +92,13 @@ import {
     reloadIfAppUpdated,
     reloadOnControllerChange,
 } from "@iris/svelte-ui/chunkRecovery";
+import {
+    createDenyProxy,
+    createIsolatedBrowserFixture,
+    proxyBypass,
+    type DenyProxy,
+    type RejectedProxyRequest,
+} from "@iris/release-tools/isolatedBrowser";
 
 const draft = buildRawProfileDraft(null, { name: '"Alice"', count: "9007199254740995" }, 100);
 const fields = readRawProfileFields(draft.content);
@@ -125,6 +132,14 @@ const tokens = tokenizeNostrContent("hi @" + sampleNpub);
 if (tokens.length !== 2 || tokens[1]?.type !== "mention") {
     throw new Error("nostr-content tokenize mismatch");
 }
+if (typeof createDenyProxy !== "function" || typeof createIsolatedBrowserFixture !== "function"
+    || proxyBypass("https://social.iris.to") !== "127.0.0.1,localhost,[::1],https://social.iris.to:443") {
+    throw new Error("release-tools isolatedBrowser TS mismatch");
+}
+const _proxyCheck: (p: DenyProxy, r: RejectedProxyRequest) => boolean = (p, r) => Boolean(p.url && r.method);
+if (!_proxyCheck({ url: "http://127.0.0.1:1", rejected: [], close: async () => {} }, { method: "CONNECT", target: "x" })) {
+    throw new Error("release-tools isolatedBrowser type helper mismatch");
+}
 `,
 );
 writeFileSync(
@@ -134,6 +149,13 @@ import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
 import { parseSharedLoginParam } from "@iris/identity/sharedLogin";
 import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
 import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
+import { resolveCloudflareEnvironment } from "@iris/release-tools/cloudflare";
+import { buildWorkerAssetsConfig, parseDeployWorkerAssetsArgs } from "@iris/release-tools/deployWorkerAssets";
+import { matches } from "@iris/release-tools/graphPolicyRelay";
+import { createHashtreePaths } from "@iris/release-tools/hashtreePaths";
+import { createDenyProxy, proxyBypass } from "@iris/release-tools/isolatedBrowser";
+import { createHttpsStaticAssetsWorker } from "@iris/release-tools/staticAssetsWorker";
+import { verifyDependencyLock } from "@iris/release-tools/verifyDependencyLock";
 import { encodeNpub, tokenizeNostrContent } from "@iris/nostr-content";
 import { isValidBlurhash } from "@iris/nostr-content/blurhash";
 
@@ -150,7 +172,12 @@ if (extractEntryModuleSrc('<script type="module" src="/assets/index-abcdef12.js"
     throw new Error("svelte-ui chunkRecovery runtime mismatch");
 }
 if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "function"
-    || typeof ensureMissingHashedAsset404 !== "function" || !isHashedAssetPath("/assets/app-12345678.js")) {
+    || typeof ensureMissingHashedAsset404 !== "function" || !isHashedAssetPath("/assets/app-12345678.js")
+    || typeof resolveCloudflareEnvironment !== "function" || typeof parseDeployWorkerAssetsArgs !== "function"
+    || typeof buildWorkerAssetsConfig !== "function" || typeof matches !== "function"
+    || typeof createHashtreePaths !== "function" || typeof createDenyProxy !== "function"
+    || typeof proxyBypass !== "function" || typeof createHttpsStaticAssetsWorker !== "function"
+    || typeof verifyDependencyLock !== "function") {
     throw new Error("release-tools runtime mismatch");
 }
 if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false) {

@@ -1,6 +1,6 @@
 {
   "name": "@iris/hashtree-app",
-  "version": "0.1.13",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "description": "Shared Hashtree app runtime helpers and UI for Iris apps",
@@ -61,6 +61,42 @@
     "./profileEdits": {
       "types": "./src/profileEdits.ts",
       "default": "./src/profileEdits.ts"
+    },
+    "./playableMedia": {
+      "types": "./src/playableMedia.ts",
+      "default": "./src/playableMedia.ts"
+    },
+    "./htreeDebug": {
+      "types": "./src/htreeDebug.ts",
+      "default": "./src/htreeDebug.ts"
+    },
+    "./swFileRequest": {
+      "types": "./src/swFileRequest.ts",
+      "default": "./src/swFileRequest.ts"
+    },
+    "./sequentialStreamWriter": {
+      "types": "./src/sequentialStreamWriter.ts",
+      "default": "./src/sequentialStreamWriter.ts"
+    },
+    "./swWorkerPort": {
+      "types": "./src/swWorkerPort.ts",
+      "default": "./src/swWorkerPort.ts"
+    },
+    "./swResponseHeaders": {
+      "types": "./src/swResponseHeaders.ts",
+      "default": "./src/swResponseHeaders.ts"
+    },
+    "./swFileBridge": {
+      "types": "./src/swFileBridge.ts",
+      "default": "./src/swFileBridge.ts"
+    },
+    "./transportUsage": {
+      "types": "./src/transportUsage.ts",
+      "default": "./src/transportUsage.ts"
+    },
+    "./router": {
+      "types": "./src/router.ts",
+      "default": "./src/router.ts"
     }
   },
   "files": [

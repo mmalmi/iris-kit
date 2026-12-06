@@ -41,3 +41,84 @@ export {
   type RelayStatus,
   type RelayStatusSnapshot,
 } from './relayStatusSnapshot';
+export {
+  AUDIO_MEDIA_EXTENSIONS,
+  PLAYABLE_MEDIA_EXTENSIONS,
+  PREFERRED_PLAYABLE_MEDIA_FILENAMES,
+  VIDEO_MEDIA_EXTENSIONS,
+  buildSyntheticPlayableMediaFileName,
+  findPlayableMediaEntry,
+  isAudioMediaFileName,
+  isPlayableMediaFileName,
+  isVideoMediaFileName,
+  sniffPlayableMediaExtension,
+} from './playableMedia';
+export {
+  installHtreeDebugCapture,
+  isHtreeDebugEnabled,
+  logHtreeDebug,
+  type HtreeDebugEntry,
+} from './htreeDebug';
+export {
+  buildImmutableFileRequest,
+  buildMutableFileRequest,
+  type FileRequest,
+  type ImmutableFileRequestInput,
+  type MutableFileRequestInput,
+} from './swFileRequest';
+export {
+  createSequentialStreamWriter,
+  type SequentialStreamWriter,
+  type SequentialStreamWriterOptions,
+  type StreamWriterLike,
+} from './sequentialStreamWriter';
+export {
+  lookupWorkerPort,
+  waitForWorkerPort,
+  type WorkerPortRegistry,
+} from './swWorkerPort';
+export {
+  addCORPHeader,
+  addCrossOriginHeaders,
+  addHtreeSecurityHeaders,
+  applyCrossOriginSwHeaders,
+  hardenHtreeResponseHeaders,
+} from './swResponseHeaders';
+export {
+  createSwFileBridge,
+  type SwClientLike,
+  type SwClientsLike,
+  type SwFileBridge,
+  type SwFileBridgeOptions,
+  type SwGlobalScopeLike,
+  type SwMessageEventLike,
+} from './swFileBridge';
+export {
+  DEFAULT_RELAY_BANDWIDTH,
+  DEFAULT_TRANSPORT_USAGE_STORAGE_KEY,
+  TRANSPORT_KINDS,
+  TransportUsageLedger,
+  createEmptyTransportUsageMap,
+  createTransportUsageStore,
+  getTransportUsageTotals,
+  type CreateTransportUsageStoreOptions,
+  type PeerUsageSample,
+  type RelayBandwidthServerUsage,
+  type RelayBandwidthState,
+  type TransportKind,
+  type TransportUsageMap,
+  type TransportUsageSourceEntry,
+  type TransportUsageState,
+  type TransportUsageStorageLike,
+  type TransportUsageStore,
+  type TransportUsageTotals,
+} from './transportUsage';
+export {
+  createHashRouter,
+  getQueryParams,
+  getQueryParamsFromHash,
+  matchRoute,
+  type CreateHashRouterOptions,
+  type HashRouter,
+  type RouteParams,
+} from './router';
