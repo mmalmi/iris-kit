@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Iris Login — Secret Key Backup &amp; Recovery</title>
+    <link rel="stylesheet" href="/src/backup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="badge">Iris Shared Signer</div>
+        <h1>Secret key backup &amp; recovery</h1>
+        <p class="subtitle">
+          Keys created by the Iris shared login pilot stay on <code>login.iris.to</code> and are never sent to app origins.
+          Back up your secret key (<code>nsec</code>) somewhere safe so you can always recover your profile.
+        </p>
+      </header>
+
+      <section class="panel" aria-labelledby="identities-heading">
+        <div class="panel-head">
+          <h2 id="identities-heading">Saved identities in this browser</h2>
+        </div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+        <div id="identities" class="identity-list"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="import-heading">
+        <h2 id="import-heading">Recover an identity with a secret key</h2>
+        <p class="hint">Import an existing <code>nsec</code> into this browser’s shared signer.</p>
+        <form id="import-form" class="import-form">
+          <label class="field">
+            <span>Secret key (<code>nsec1…</code>)</span>
+            <input id="import-nsec" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="nsec1..." required />
+          </label>
+          <label class="field">
+            <span>Display name (optional)</span>
+            <input id="import-name" type="text" maxlength="80" autocomplete="nickname" placeholder="Alice" />
+          </label>
+          <button type="submit" class="btn btn-primary">Import key</button>
+          <div id="import-error" class="error" role="alert"></div>
+        </form>
+      </section>
+    </main>
+    <script type="module" src="/src/backup.ts"></script>
+  </body>
+</html>

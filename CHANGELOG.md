@@ -1,5 +1,9 @@
 # Changelog
 
+## runtime-v0.2.21
+
+- Release `@iris/identity` 0.5.0 with the URL-activated shared Nostr login adapter (`@iris/identity/sharedLogin`) and add the `login.iris.to` iframe signer bridge and backup UI (`apps/login-bridge`).
+
 ## runtime-v0.2.17
 
 - Release `@iris/hashtree-app` 0.1.11 and `@iris/svelte-ui` 0.1.6 with profile wording in shared settings, the profile switcher, and profile editing errors.

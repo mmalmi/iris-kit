@@ -10,7 +10,10 @@
   },
   "packageManager": "pnpm@10.24.0",
   "scripts": {
-    "test": "pnpm verify:dependency-lock && pnpm --filter @iris/profile-events test && pnpm --filter @iris/identity test && pnpm --filter @iris/svelte-ui test && pnpm --filter @iris/hashtree-app test && pnpm --filter @iris/release-tools test && pnpm test:packed-consumer",
+    "test": "pnpm verify:dependency-lock && pnpm --filter @iris/profile-events test && pnpm --filter @iris/identity test && pnpm --filter @iris/svelte-ui test && pnpm --filter @iris/hashtree-app test && pnpm --filter @iris/release-tools test && pnpm test:login-bridge && pnpm test:packed-consumer",
+    "build:login-bridge": "pnpm exec vite build --config apps/login-bridge/vite.config.ts",
+    "test:login-bridge": "node --test apps/login-bridge/test/*.test.mjs && pnpm run build:login-bridge",
+    "deploy:login-bridge": "pnpm run test:login-bridge && node apps/login-bridge/scripts/deploy-worker-assets.mjs",
     "pack:runtime": "node scripts/pack-runtime.mjs",
     "test:packed-consumer": "node scripts/pack-runtime.mjs dist-runtime && node scripts/test-packed-consumer.mjs",
     "verify:dependency-lock": "node scripts/verify-dependency-lock.mjs"

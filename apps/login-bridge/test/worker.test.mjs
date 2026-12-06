@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import worker from '../scripts/https-static-assets-worker.mjs';
+
+function createMockEnv(files, extra = {}) {
+  return {
+    ...extra,
+    ASSETS: {
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        if (!(pathname in files)) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return new Response(files[pathname], {
+          status: 200,
+          headers: { 'content-type': pathname.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/javascript' },
+        });
+      },
+    },
+  };
+}
+
+test('redirects http to https with 308', async () => {
+  const env = createMockEnv({ '/bridge.html': '<!doctype html>' });
+  const response = await worker.fetch(new Request('http://login.iris.to/bridge'), env);
+  assert.equal(response.status, 308);
+  assert.equal(response.headers.get('location'), 'https://login.iris.to/bridge');
+});
+
+test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP same-site, and no X-Frame-Options', async () => {
+  const env = createMockEnv({ '/bridge.html': '<!doctype html><script type="module" src="/assets/bridge-abcdef12.js"></script>' });
+  const response = await worker.fetch(new Request('https://login.iris.to/bridge'), env);
+  assert.equal(response.status, 200);
+  const csp = response.headers.get('content-security-policy');
+  assert.ok(csp?.includes('frame-ancestors https://social.iris.to https://video.iris.to'));
+  assert.ok(csp?.includes("connect-src 'none'"));
+  assert.ok(csp?.includes("script-src 'self'"));
+  assert.equal(response.headers.get('x-frame-options'), null);
+  assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-site');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('/ backup page forbids framing completely and sets COOP same-origin', async () => {
+  const env = createMockEnv({ '/index.html': '<!doctype html>' });
+  const response = await worker.fetch(new Request('https://login.iris.to/'), env);
+  assert.equal(response.status, 200);
+  const csp = response.headers.get('content-security-policy');
+  assert.ok(csp?.includes("frame-ancestors 'none'"));
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
+  assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
+});
+
+test('assets are immutable same-origin and unknown paths return 404', async () => {
+  const env = createMockEnv({ '/assets/bridge-12345678.js': 'console.log(1);' });
+  const ok = await worker.fetch(new Request('https://login.iris.to/assets/bridge-12345678.js'), env);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(ok.headers.get('cross-origin-resource-policy'), 'same-origin');
+
+  const missingAsset = await worker.fetch(new Request('https://login.iris.to/assets/missing-12345678.js'), env);
+  assert.equal(missingAsset.status, 404);
+
+  const unknown = await worker.fetch(new Request('https://login.iris.to/anything-else'), env);
+  assert.equal(unknown.status, 404);
+});

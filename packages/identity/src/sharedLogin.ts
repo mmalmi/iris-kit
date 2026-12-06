@@ -1,0 +1,1325 @@
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent, type Event, type EventTemplate } from 'nostr-tools';
+import { createNostrIdentitySignerFromCustom, type Nip07LikeSigner, type NostrIdentityEventSigner } from './signers.ts';
+
+export const SHARED_LOGIN_PROTOCOL = 'iris-login-v1' as const;
+export const DEFAULT_SHARED_LOGIN_ORIGIN = 'https://login.iris.to';
+export const DEFAULT_SHARED_LOGIN_BRIDGE_PATH = '/bridge';
+export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
+  'https://social.iris.to',
+  'https://video.iris.to',
+] as const;
+
+export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';
+export const IRIS_LOGIN_ENABLED_STORAGE_KEY = 'iris:shared-login:enabled';
+export const IRIS_LOGIN_SELECTION_STORAGE_KEY = 'iris:shared-login:selection';
+
+const HEX_PUBKEY_PATTERN = /^[0-9a-f]{64}$/;
+const DEFAULT_CONNECT_TIMEOUT_MS = 3_500;
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
+const MAX_DISPLAY_NAME_LENGTH = 80;
+const MAX_SIGNUP_REQUEST_ID_LENGTH = 128;
+
+export interface SharedLoginAccount {
+  pubkey: string;
+  npub: string;
+  name?: string;
+  createdAt: number;
+}
+
+export type SharedLoginSelection =
+  | { kind: 'shared'; pubkey: string; name?: string }
+  | { kind: 'local'; pubkey: string }
+  | { kind: 'signed_out' };
+
+export interface SharedLoginStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface SharedLoginNip07Signer extends Nip07LikeSigner {
+  readonly expectedPubkey: string;
+  getPublicKey(): Promise<string>;
+  signEvent(draft: EventTemplate): Promise<Event>;
+}
+
+export type SharedLoginErrorCode =
+  | 'BRIDGE_UNAVAILABLE'
+  | 'BRIDGE_TIMEOUT'
+  | 'UNAUTHORIZED_ORIGIN'
+  | 'INVALID_REQUEST'
+  | 'ACCOUNT_NOT_FOUND'
+  | 'NO_ACCOUNT'
+  | 'INVALID_EVENT'
+  | 'SIGNING_FAILED'
+  | 'STORAGE_FAILED'
+  | 'ABORTED';
+
+export class SharedLoginError extends Error {
+  readonly code: SharedLoginErrorCode;
+
+  constructor(code: SharedLoginErrorCode, message: string) {
+    super(message);
+    this.name = 'SharedLoginError';
+    this.code = code;
+  }
+}
+
+export class SharedLoginUnavailableError extends SharedLoginError {
+  constructor(message = 'Shared login signer is unavailable.') {
+    super('BRIDGE_UNAVAILABLE', message);
+    this.name = 'SharedLoginUnavailableError';
+  }
+}
+
+export function isSharedLoginUnavailableError(error: unknown): error is SharedLoginUnavailableError {
+  return error instanceof SharedLoginError && (
+    error.code === 'BRIDGE_UNAVAILABLE' || error.code === 'BRIDGE_TIMEOUT'
+  );
+}
+
+export function normalizeSharedLoginPubkey(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return HEX_PUBKEY_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+export function normalizeSharedLoginName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeSignupRequestId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_SIGNUP_REQUEST_ID_LENGTH) return undefined;
+  return trimmed;
+}
+
+export function normalizeOrigin(value: string): string {
+  const parsed = new URL(value);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Shared login origin must use http or https.');
+  }
+  return parsed.origin;
+}
+
+export function getSharedLoginBackupUrl(
+  npub?: string | null,
+  origin: string = DEFAULT_SHARED_LOGIN_ORIGIN,
+): string {
+  const normalizedOrigin = normalizeOrigin(origin);
+  const trimmed = typeof npub === 'string' ? npub.trim() : '';
+  if (!trimmed) return `${normalizedOrigin}/`;
+  return `${normalizedOrigin}/#backup=${encodeURIComponent(trimmed)}`;
+}
+
+export function encodeSharedLoginNpub(pubkey: string): string {
+  const normalized = normalizeSharedLoginPubkey(pubkey);
+  if (!normalized) {
+    throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+  }
+  return nip19.npubEncode(normalized);
+}
+
+function defaultStorage(): SharedLoginStorage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse ?irisLogin=1 or ?irisLogin=0 from a URL's query string (or hash query string).
+ * Returns true for '1', false for '0', or null when absent/unrecognized.
+ */
+export function parseSharedLoginParam(href: string): boolean | null {
+  try {
+    const url = new URL(href);
+    const fromSearch = url.searchParams.get(IRIS_LOGIN_QUERY_PARAM);
+    if (fromSearch === '1') return true;
+    if (fromSearch === '0') return false;
+
+    const hashQueryIndex = url.hash.indexOf('?');
+    if (hashQueryIndex >= 0) {
+      const hashParams = new URLSearchParams(url.hash.slice(hashQueryIndex + 1));
+      const fromHash = hashParams.get(IRIS_LOGIN_QUERY_PARAM);
+      if (fromHash === '1') return true;
+      if (fromHash === '0') return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remove only the irisLogin query parameter while preserving pathname,
+ * all other query parameters, and hash routes.
+ */
+export function stripSharedLoginParamFromUrl(href: string): string {
+  try {
+    const url = new URL(href);
+    let changed = false;
+    if (url.searchParams.has(IRIS_LOGIN_QUERY_PARAM)) {
+      url.searchParams.delete(IRIS_LOGIN_QUERY_PARAM);
+      changed = true;
+    }
+    let nextHash = url.hash;
+    const hashQueryIndex = url.hash.indexOf('?');
+    if (hashQueryIndex >= 0) {
+      const hashBase = url.hash.slice(0, hashQueryIndex);
+      const hashParams = new URLSearchParams(url.hash.slice(hashQueryIndex + 1));
+      if (hashParams.has(IRIS_LOGIN_QUERY_PARAM)) {
+        hashParams.delete(IRIS_LOGIN_QUERY_PARAM);
+        const remaining = hashParams.toString();
+        nextHash = remaining ? `${hashBase}?${remaining}` : hashBase;
+        changed = true;
+      }
+    }
+    if (!changed) return href;
+    const search = url.searchParams.toString();
+    return `${url.pathname}${search ? `?${search}` : ''}${nextHash}`;
+  } catch {
+    return href;
+  }
+}
+
+let sessionEnabledOverride: boolean | null = null;
+
+export function isSharedLoginEnabled(storage: SharedLoginStorage | null = defaultStorage()): boolean {
+  if (!storage) {
+    return sessionEnabledOverride === true;
+  }
+  try {
+    return storage.getItem(IRIS_LOGIN_ENABLED_STORAGE_KEY) === '1';
+  } catch {
+    return sessionEnabledOverride === true;
+  }
+}
+
+export interface ApplySharedLoginFlagOptions {
+  href?: string;
+  storage?: SharedLoginStorage | null;
+  replaceUrl?: (nextRelativeUrl: string) => void;
+  stripParam?: boolean;
+}
+
+export interface ApplySharedLoginFlagResult {
+  enabled: boolean;
+  flagFromUrl: boolean | null;
+  changed: boolean;
+}
+
+export function applySharedLoginFlag(
+  options: ApplySharedLoginFlagOptions = {},
+): ApplySharedLoginFlagResult {
+  const storage = options.storage === undefined ? defaultStorage() : options.storage;
+  const href = options.href ?? (typeof window !== 'undefined' ? window.location.href : '');
+  const previous = isSharedLoginEnabled(storage);
+  const flagFromUrl = href ? parseSharedLoginParam(href) : null;
+
+  let persisted = false;
+  if (flagFromUrl !== null) {
+    try {
+      if (storage) {
+        if (flagFromUrl) {
+          storage.setItem(IRIS_LOGIN_ENABLED_STORAGE_KEY, '1');
+        } else {
+          storage.removeItem(IRIS_LOGIN_ENABLED_STORAGE_KEY);
+        }
+        persisted = true;
+        sessionEnabledOverride = null;
+      } else {
+        sessionEnabledOverride = flagFromUrl;
+      }
+    } catch {
+      persisted = false;
+      sessionEnabledOverride = flagFromUrl;
+    }
+
+    if (options.stripParam !== false && persisted && href) {
+      const stripped = stripSharedLoginParamFromUrl(href);
+      if (stripped !== href) {
+        if (options.replaceUrl) {
+          options.replaceUrl(stripped);
+        } else if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+          try {
+            window.history.replaceState(window.history.state, '', stripped);
+          } catch {
+            // Leave URL intact if replaceState is unavailable.
+          }
+        }
+      }
+    }
+  }
+
+  const enabled = flagFromUrl !== null ? flagFromUrl : previous;
+  return {
+    enabled,
+    flagFromUrl,
+    changed: enabled !== previous,
+  };
+}
+
+export function readSharedLoginSelection(
+  storage: SharedLoginStorage | null = defaultStorage(),
+): SharedLoginSelection | null {
+  try {
+    const raw = storage?.getItem(IRIS_LOGIN_SELECTION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.kind === 'signed_out') return { kind: 'signed_out' };
+    if (parsed.kind === 'local') {
+      const pubkey = normalizeSharedLoginPubkey(parsed.pubkey);
+      return pubkey ? { kind: 'local', pubkey } : null;
+    }
+    if (parsed.kind === 'shared') {
+      const pubkey = normalizeSharedLoginPubkey(parsed.pubkey);
+      if (!pubkey) return null;
+      const name = normalizeSharedLoginName(parsed.name);
+      return name ? { kind: 'shared', pubkey, name } : { kind: 'shared', pubkey };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSharedLoginSelection(
+  selection: SharedLoginSelection | null,
+  storage: SharedLoginStorage | null = defaultStorage(),
+): void {
+  try {
+    if (!storage) return;
+    if (!selection) {
+      storage.removeItem(IRIS_LOGIN_SELECTION_STORAGE_KEY);
+      return;
+    }
+    if (selection.kind === 'signed_out') {
+      storage.setItem(IRIS_LOGIN_SELECTION_STORAGE_KEY, JSON.stringify({ kind: 'signed_out' }));
+      return;
+    }
+    const pubkey = normalizeSharedLoginPubkey(selection.pubkey);
+    if (!pubkey) return;
+    const payload = selection.kind === 'shared'
+      ? { kind: 'shared', pubkey, ...(normalizeSharedLoginName(selection.name) ? { name: normalizeSharedLoginName(selection.name) } : {}) }
+      : { kind: 'local', pubkey };
+    storage.setItem(IRIS_LOGIN_SELECTION_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Selection persistence is best-effort if storage is denied.
+  }
+}
+
+export function sanitizeSharedLoginEventDraft(
+  draft: unknown,
+  expectedPubkey?: string,
+): EventTemplate {
+  if (!draft || typeof draft !== 'object') {
+    throw new SharedLoginError('INVALID_EVENT', 'Event draft must be an object.');
+  }
+  const candidate = draft as Record<string, unknown>;
+  if (typeof candidate.kind !== 'number' || !Number.isSafeInteger(candidate.kind) || candidate.kind < 0) {
+    throw new SharedLoginError('INVALID_EVENT', 'Event draft kind must be a non-negative integer.');
+  }
+  if (typeof candidate.content !== 'string') {
+    throw new SharedLoginError('INVALID_EVENT', 'Event draft content must be a string.');
+  }
+  if (
+    typeof candidate.created_at !== 'number'
+    || !Number.isSafeInteger(candidate.created_at)
+    || candidate.created_at < 0
+  ) {
+    throw new SharedLoginError('INVALID_EVENT', 'Event draft created_at must be a non-negative integer.');
+  }
+  if (!Array.isArray(candidate.tags)) {
+    throw new SharedLoginError('INVALID_EVENT', 'Event draft tags must be an array.');
+  }
+  const tags: string[][] = [];
+  for (const tag of candidate.tags) {
+    if (!Array.isArray(tag) || !tag.every((item) => typeof item === 'string')) {
+      throw new SharedLoginError('INVALID_EVENT', 'Event draft tags must contain string arrays.');
+    }
+    tags.push([...tag]);
+  }
+  if (candidate.pubkey !== undefined) {
+    const draftPubkey = normalizeSharedLoginPubkey(candidate.pubkey);
+    if (!draftPubkey) {
+      throw new SharedLoginError('INVALID_EVENT', 'Event draft pubkey must be a 64-char hex pubkey.');
+    }
+    if (expectedPubkey && draftPubkey !== expectedPubkey) {
+      throw new SharedLoginError('INVALID_EVENT', 'Event draft pubkey does not match selected profile.');
+    }
+  }
+  return {
+    kind: candidate.kind,
+    content: candidate.content,
+    created_at: candidate.created_at,
+    tags,
+  };
+}
+
+function tagsEqual(left: readonly string[][], right: readonly string[][]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i].length !== right[i].length) return false;
+    for (let j = 0; j < left[i].length; j += 1) {
+      if (left[i][j] !== right[i][j]) return false;
+    }
+  }
+  return true;
+}
+
+export function verifySharedLoginSignedEvent(
+  rawEvent: unknown,
+  expectedPubkey: string,
+  expectedDraft: EventTemplate,
+): Event {
+  const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
+  if (!normalizedExpected) {
+    throw new SharedLoginError('INVALID_EVENT', 'Expected pubkey must be 64-char hex.');
+  }
+  if (!rawEvent || typeof rawEvent !== 'object') {
+    throw new SharedLoginError('INVALID_EVENT', 'Signer returned an invalid event.');
+  }
+  const candidate = rawEvent as Record<string, unknown>;
+  if (
+    typeof candidate.id !== 'string'
+    || typeof candidate.pubkey !== 'string'
+    || typeof candidate.sig !== 'string'
+    || typeof candidate.kind !== 'number'
+    || typeof candidate.content !== 'string'
+    || typeof candidate.created_at !== 'number'
+    || !Array.isArray(candidate.tags)
+  ) {
+    throw new SharedLoginError('INVALID_EVENT', 'Signer returned an incomplete event.');
+  }
+  const tags: string[][] = [];
+  for (const tag of candidate.tags) {
+    if (!Array.isArray(tag) || !tag.every((item) => typeof item === 'string')) {
+      throw new SharedLoginError('INVALID_EVENT', 'Signer returned invalid event tags.');
+    }
+    tags.push([...tag]);
+  }
+  // Construct a fresh plain object so cached nostr-tools verification symbols cannot bypass verifyEvent.
+  const plain: Event = {
+    id: candidate.id,
+    pubkey: candidate.pubkey.toLowerCase(),
+    sig: candidate.sig,
+    kind: candidate.kind,
+    content: candidate.content,
+    created_at: candidate.created_at,
+    tags,
+  };
+  if (plain.pubkey !== normalizedExpected) {
+    throw new SharedLoginError('INVALID_EVENT', 'Signed event pubkey does not match selected profile.');
+  }
+  if (
+    plain.kind !== expectedDraft.kind
+    || plain.content !== expectedDraft.content
+    || plain.created_at !== expectedDraft.created_at
+    || !tagsEqual(plain.tags, expectedDraft.tags)
+  ) {
+    throw new SharedLoginError('INVALID_EVENT', 'Signed event payload does not match requested draft.');
+  }
+  if (!verifyEvent(plain)) {
+    throw new SharedLoginError('INVALID_EVENT', 'Signed event failed signature verification.');
+  }
+  return plain;
+}
+
+function parseSharedLoginAccount(value: unknown): SharedLoginAccount | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  const pubkey = normalizeSharedLoginPubkey(candidate.pubkey);
+  if (!pubkey) return null;
+  const npub = nip19.npubEncode(pubkey);
+  if (typeof candidate.npub === 'string' && candidate.npub !== npub) return null;
+  const createdAt = typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
+    ? candidate.createdAt
+    : Date.now();
+  const name = normalizeSharedLoginName(candidate.name);
+  return name ? { pubkey, npub, name, createdAt } : { pubkey, npub, createdAt };
+}
+
+export type SharedLoginBridgeMethod =
+  | 'ping'
+  | 'listAccounts'
+  | 'createAccount'
+  | 'updateAccountMetadata'
+  | 'getPublicKey'
+  | 'signEvent';
+
+export interface SharedLoginBridgeRequest {
+  protocol: typeof SHARED_LOGIN_PROTOCOL;
+  id: string;
+  method: SharedLoginBridgeMethod;
+  params?: Record<string, unknown>;
+}
+
+export type SharedLoginBridgeResponse =
+  | {
+      protocol: typeof SHARED_LOGIN_PROTOCOL;
+      id: string;
+      ok: true;
+      result: Record<string, unknown>;
+    }
+  | {
+      protocol: typeof SHARED_LOGIN_PROTOCOL;
+      id: string;
+      ok: false;
+      error: { code: SharedLoginErrorCode; message: string };
+    };
+
+export interface SharedLoginClientOptions {
+  origin?: string;
+  bridgePath?: string;
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  win?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  doc?: Pick<Document, 'createElement' | 'body' | 'documentElement'>;
+}
+
+export interface SharedLoginClient {
+  readonly origin: string;
+  ping(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<boolean>;
+  listAccounts(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<SharedLoginAccount[]>;
+  createAccount(options?: {
+    name?: string;
+    signupRequestId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<SharedLoginAccount>;
+  updateAccountMetadata(
+    pubkey: string,
+    metadata: { name?: string },
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<SharedLoginAccount>;
+  getPublicKey(expectedPubkey: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<string>;
+  signEvent(
+    expectedPubkey: string,
+    draft: EventTemplate,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<Event>;
+  createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer;
+  createEventSigner(expectedPubkey: string): NostrIdentityEventSigner;
+  destroy(): void;
+}
+
+function nextRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function createSharedLoginClient(options: SharedLoginClientOptions = {}): SharedLoginClient {
+  const origin = normalizeOrigin(options.origin ?? DEFAULT_SHARED_LOGIN_ORIGIN);
+  const bridgePath = options.bridgePath ?? DEFAULT_SHARED_LOGIN_BRIDGE_PATH;
+  const bridgeUrl = new URL(bridgePath, origin).toString();
+  const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+
+  let iframe: HTMLIFrameElement | null = null;
+  let frameWindow: Window | null = null;
+  let connectPromise: Promise<void> | null = null;
+  let connected = false;
+  let destroyed = false;
+
+  const pending = new Map<string, {
+    resolve: (result: Record<string, unknown>) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+    abortCleanup?: () => void;
+  }>();
+
+  function hostWindow(): Pick<Window, 'addEventListener' | 'removeEventListener'> | null {
+    if (options.win) return options.win;
+    return typeof window !== 'undefined' ? window : null;
+  }
+
+  function hostDocument(): Pick<Document, 'createElement' | 'body' | 'documentElement'> | null {
+    if (options.doc) return options.doc;
+    return typeof document !== 'undefined' ? document : null;
+  }
+
+  let listening = false;
+
+  function handleMessage(event: MessageEvent): void {
+    // Enforce exact origin AND exact iframe sending window.
+    if (event.origin !== origin) return;
+    const expectedWindow = iframe?.contentWindow ?? frameWindow;
+    if (!expectedWindow || event.source !== expectedWindow) return;
+    const data = event.data as Partial<SharedLoginBridgeResponse> | null;
+    if (!data || typeof data !== 'object' || data.protocol !== SHARED_LOGIN_PROTOCOL) return;
+    if (typeof data.id !== 'string') return;
+    const waiter = pending.get(data.id);
+    if (!waiter) return;
+    pending.delete(data.id);
+    clearTimeout(waiter.timer);
+    waiter.abortCleanup?.();
+    if (data.ok === true && data.result && typeof data.result === 'object') {
+      waiter.resolve(data.result);
+    } else if (data.ok === false && data.error && typeof data.error === 'object') {
+      const code = typeof data.error.code === 'string'
+        ? data.error.code as SharedLoginErrorCode
+        : 'SIGNING_FAILED';
+      const message = typeof data.error.message === 'string'
+        ? data.error.message
+        : 'Shared login request failed.';
+      waiter.reject(new SharedLoginError(code, message));
+    } else {
+      waiter.reject(new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid response.'));
+    }
+  }
+
+  function rejectAllPending(error: Error): void {
+    for (const [id, waiter] of pending) {
+      pending.delete(id);
+      clearTimeout(waiter.timer);
+      waiter.abortCleanup?.();
+      waiter.reject(error);
+    }
+  }
+
+  function teardownFrame(reason?: Error): void {
+    connected = false;
+    connectPromise = null;
+    frameWindow = null;
+    if (iframe) {
+      iframe.onload = null;
+      iframe.onerror = null;
+      iframe.remove();
+      iframe = null;
+    }
+    if (listening) {
+      hostWindow()?.removeEventListener('message', handleMessage);
+      listening = false;
+    }
+    if (reason) {
+      rejectAllPending(reason);
+    }
+  }
+
+  function sendRaw(
+    method: SharedLoginBridgeMethod,
+    params: Record<string, unknown> | undefined,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    if (destroyed) {
+      return Promise.reject(new SharedLoginUnavailableError('Shared login client has been closed.'));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new SharedLoginError('ABORTED', 'Shared login request cancelled.'));
+    }
+    const targetWindow = iframe?.contentWindow ?? frameWindow;
+    if (!targetWindow) {
+      return Promise.reject(new SharedLoginUnavailableError('Shared login bridge frame is not mounted.'));
+    }
+    const id = nextRequestId();
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!pending.delete(id)) return;
+        abortCleanup?.();
+        reject(new SharedLoginError('BRIDGE_TIMEOUT', 'Shared login signer timed out.'));
+      }, timeoutMs);
+
+      let abortCleanup: (() => void) | undefined;
+      if (signal) {
+        const onAbort = () => {
+          if (!pending.delete(id)) return;
+          clearTimeout(timer);
+          reject(new SharedLoginError('ABORTED', 'Shared login request cancelled.'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        abortCleanup = () => signal.removeEventListener('abort', onAbort);
+      }
+
+      pending.set(id, { resolve, reject, timer, abortCleanup });
+
+      const message: SharedLoginBridgeRequest = {
+        protocol: SHARED_LOGIN_PROTOCOL,
+        id,
+        method,
+        ...(params ? { params } : {}),
+      };
+      try {
+        targetWindow.postMessage(message, origin);
+      } catch {
+        if (pending.delete(id)) {
+          clearTimeout(timer);
+          abortCleanup?.();
+          reject(new SharedLoginUnavailableError('Could not reach shared login bridge.'));
+        }
+      }
+    });
+  }
+
+  async function ensureConnected(timeoutMs = connectTimeoutMs, signal?: AbortSignal): Promise<void> {
+    if (destroyed) {
+      throw new SharedLoginUnavailableError('Shared login client has been closed.');
+    }
+    if (signal?.aborted) {
+      throw new SharedLoginError('ABORTED', 'Shared login request cancelled.');
+    }
+    if (connected && (iframe?.contentWindow ?? frameWindow)) {
+      return;
+    }
+    if (!connectPromise) {
+      connectPromise = (async () => {
+        const win = hostWindow();
+        const doc = hostDocument();
+        if (!win || !doc) {
+          throw new SharedLoginUnavailableError('Shared login requires a browser document.');
+        }
+        const parent = doc.body ?? doc.documentElement;
+        if (!parent) {
+          throw new SharedLoginUnavailableError('Document is not ready for shared login.');
+        }
+
+        if (!listening) {
+          win.addEventListener('message', handleMessage);
+          listening = true;
+        }
+
+        const frame = doc.createElement('iframe');
+        frame.src = bridgeUrl;
+        frame.setAttribute('aria-hidden', 'true');
+        frame.tabIndex = -1;
+        frame.title = 'Iris shared login';
+        frame.style.display = 'none';
+        frame.style.width = '0';
+        frame.style.height = '0';
+        frame.style.border = '0';
+        frame.style.position = 'fixed';
+
+        iframe = frame;
+
+        let loadFailed = false;
+        const loadPromise = new Promise<void>((resolve, reject) => {
+          frame.onload = () => resolve();
+          frame.onerror = () => {
+            loadFailed = true;
+            reject(new SharedLoginUnavailableError('Shared login bridge failed to load.'));
+          };
+        });
+
+        parent.appendChild(frame);
+        frameWindow = frame.contentWindow;
+
+        const deadline = Date.now() + timeoutMs;
+        let lastError: Error = new SharedLoginUnavailableError('Shared login bridge did not respond.');
+
+        // Wait for iframe load (bounded by connect timeout), then probe with ping.
+        let loadTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          await Promise.race([
+            loadPromise,
+            new Promise<void>((_, reject) => {
+              loadTimer = setTimeout(() => {
+                reject(new SharedLoginUnavailableError('Shared login bridge timed out while loading.'));
+              }, timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (loadTimer !== null) clearTimeout(loadTimer);
+        }
+
+        if (loadFailed || destroyed || iframe !== frame) {
+          throw new SharedLoginUnavailableError('Shared login bridge could not be loaded.');
+        }
+
+        frameWindow = frame.contentWindow;
+        while (Date.now() < deadline && !destroyed && iframe === frame) {
+          const remaining = Math.max(150, Math.min(800, deadline - Date.now()));
+          try {
+            await sendRaw('ping', undefined, remaining);
+            connected = true;
+            return;
+          } catch (error) {
+            lastError = error instanceof Error ? error : new SharedLoginUnavailableError();
+            if (Date.now() + 80 >= deadline) break;
+            await new Promise((resolve) => setTimeout(resolve, 80));
+          }
+        }
+        throw lastError instanceof SharedLoginError
+          ? lastError
+          : new SharedLoginUnavailableError(lastError.message);
+      })().catch((error) => {
+        const failure = error instanceof SharedLoginError
+          ? error
+          : new SharedLoginUnavailableError(error instanceof Error ? error.message : undefined);
+        teardownFrame(failure);
+        throw failure;
+      });
+    }
+
+    if (!signal) {
+      await connectPromise;
+      return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(new SharedLoginError('ABORTED', 'Shared login request cancelled.'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      connectPromise!.then(
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  async function request(
+    method: SharedLoginBridgeMethod,
+    params?: Record<string, unknown>,
+    optionsArg: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<Record<string, unknown>> {
+    const timeoutMs = optionsArg.timeoutMs ?? requestTimeoutMs;
+    await ensureConnected(Math.min(connectTimeoutMs, timeoutMs), optionsArg.signal);
+    return sendRaw(method, params, timeoutMs, optionsArg.signal);
+  }
+
+  const client: SharedLoginClient = {
+    origin,
+
+    async ping(optionsArg = {}): Promise<boolean> {
+      try {
+        await ensureConnected(optionsArg.timeoutMs ?? connectTimeoutMs, optionsArg.signal);
+        await sendRaw('ping', undefined, optionsArg.timeoutMs ?? connectTimeoutMs, optionsArg.signal);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    async listAccounts(optionsArg = {}): Promise<SharedLoginAccount[]> {
+      const result = await request('listAccounts', undefined, optionsArg);
+      const raw = result.accounts;
+      if (!Array.isArray(raw)) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid account list.');
+      }
+      return raw
+        .map((entry) => parseSharedLoginAccount(entry))
+        .filter((entry): entry is SharedLoginAccount => Boolean(entry));
+    },
+
+    async createAccount(optionsArg = {}): Promise<SharedLoginAccount> {
+      const name = normalizeSharedLoginName(optionsArg.name);
+      const signupRequestId = normalizeSignupRequestId(optionsArg.signupRequestId);
+      const result = await request(
+        'createAccount',
+        {
+          ...(name ? { name } : {}),
+          ...(signupRequestId ? { signupRequestId } : {}),
+        },
+        optionsArg,
+      );
+      const account = parseSharedLoginAccount(result.account);
+      if (!account) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid created account.');
+      }
+      return account;
+    },
+
+    async updateAccountMetadata(pubkey, metadata, optionsArg = {}): Promise<SharedLoginAccount> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Account pubkey must be 64-char hex.');
+      }
+      const name = normalizeSharedLoginName(metadata.name);
+      const result = await request(
+        'updateAccountMetadata',
+        { pubkey: normalizedPubkey, ...(name ? { name } : {}) },
+        optionsArg,
+      );
+      const account = parseSharedLoginAccount(result.account);
+      if (!account || account.pubkey !== normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid updated account.');
+      }
+      return account;
+    },
+
+    async getPublicKey(expectedPubkey, optionsArg = {}): Promise<string> {
+      const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
+      if (!normalizedExpected) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Selected pubkey must be 64-char hex.');
+      }
+      const result = await request('getPublicKey', { pubkey: normalizedExpected }, optionsArg);
+      const returned = normalizeSharedLoginPubkey(result.pubkey);
+      if (!returned || returned !== normalizedExpected) {
+        throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Shared login returned a different profile key.');
+      }
+      return returned;
+    },
+
+    async signEvent(expectedPubkey, draft, optionsArg = {}): Promise<Event> {
+      const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
+      if (!normalizedExpected) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Selected pubkey must be 64-char hex.');
+      }
+      const sanitizedDraft = sanitizeSharedLoginEventDraft(draft, normalizedExpected);
+      const result = await request(
+        'signEvent',
+        { pubkey: normalizedExpected, event: sanitizedDraft },
+        optionsArg,
+      );
+      return verifySharedLoginSignedEvent(result.event, normalizedExpected, sanitizedDraft);
+    },
+
+    createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer {
+      const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
+      if (!normalizedExpected) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Selected pubkey must be 64-char hex.');
+      }
+      return {
+        expectedPubkey: normalizedExpected,
+        getPublicKey: () => client.getPublicKey(normalizedExpected),
+        signEvent: (draft) => client.signEvent(normalizedExpected, draft),
+      };
+    },
+
+    createEventSigner(expectedPubkey: string): NostrIdentityEventSigner {
+      const nip07 = client.createNip07Signer(expectedPubkey);
+      return createNostrIdentitySignerFromCustom({
+        method: 'custom',
+        getPublicKey: () => nip07.getPublicKey(),
+        signEvent: (draft) => nip07.signEvent(draft),
+      });
+    },
+
+    destroy(): void {
+      destroyed = true;
+      teardownFrame(new SharedLoginUnavailableError('Shared login client closed.'));
+    },
+  };
+
+  return client;
+}
+
+// ============================================================================
+// Signer-origin vault & bridge host (used by login.iris.to and unit tests)
+// ============================================================================
+
+export interface StoredSharedLoginIdentity {
+  pubkey: string;
+  nsec: string;
+  name?: string;
+  createdAt: number;
+  updatedAt: number;
+  createdByOrigin?: string;
+  signupRequestId?: string;
+}
+
+export interface SharedLoginVaultStore {
+  readAll(): Promise<StoredSharedLoginIdentity[]>;
+  writeAll(identities: StoredSharedLoginIdentity[]): Promise<void>;
+}
+
+export interface SharedLoginVault {
+  listPublicAccounts(): Promise<SharedLoginAccount[]>;
+  listStoredIdentities(): Promise<StoredSharedLoginIdentity[]>;
+  createIdentity(options?: {
+    name?: string;
+    signupRequestId?: string;
+    createdByOrigin?: string;
+  }): Promise<SharedLoginAccount>;
+  importNsec(nsec: string, options?: { name?: string }): Promise<SharedLoginAccount>;
+  updateMetadata(pubkey: string, metadata: { name?: string }): Promise<SharedLoginAccount>;
+  removeIdentity(pubkey: string): Promise<boolean>;
+  hasIdentity(pubkey: string): Promise<boolean>;
+  signEventForPubkey(pubkey: string, draft: EventTemplate): Promise<Event>;
+}
+
+function validateStoredIdentity(value: unknown): StoredSharedLoginIdentity | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  const pubkey = normalizeSharedLoginPubkey(candidate.pubkey);
+  if (!pubkey || typeof candidate.nsec !== 'string') return null;
+  try {
+    const decoded = nip19.decode(candidate.nsec);
+    if (decoded.type !== 'nsec') return null;
+    const derivedPubkey = getPublicKey(decoded.data as Uint8Array).toLowerCase();
+    if (derivedPubkey !== pubkey) return null;
+  } catch {
+    return null;
+  }
+  const createdAt = typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
+    ? candidate.createdAt
+    : Date.now();
+  const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
+    ? candidate.updatedAt
+    : createdAt;
+  const name = normalizeSharedLoginName(candidate.name);
+  const createdByOrigin = typeof candidate.createdByOrigin === 'string' ? candidate.createdByOrigin : undefined;
+  const signupRequestId = normalizeSignupRequestId(candidate.signupRequestId);
+  return {
+    pubkey,
+    nsec: candidate.nsec,
+    ...(name ? { name } : {}),
+    createdAt,
+    updatedAt,
+    ...(createdByOrigin ? { createdByOrigin } : {}),
+    ...(signupRequestId ? { signupRequestId } : {}),
+  };
+}
+
+function toPublicAccount(identity: StoredSharedLoginIdentity): SharedLoginAccount {
+  return {
+    pubkey: identity.pubkey,
+    npub: nip19.npubEncode(identity.pubkey),
+    ...(identity.name ? { name: identity.name } : {}),
+    createdAt: identity.createdAt,
+  };
+}
+
+export function createSharedLoginVault(
+  store: SharedLoginVaultStore,
+  options: { withLock?: <T>(fn: () => Promise<T>) => Promise<T>; now?: () => number } = {},
+): SharedLoginVault {
+  const withLock = options.withLock ?? (async <T>(fn: () => Promise<T>) => fn());
+  const now = options.now ?? (() => Date.now());
+
+  async function readValidated(): Promise<StoredSharedLoginIdentity[]> {
+    const raw = await store.readAll();
+    const byPubkey = new Map<string, StoredSharedLoginIdentity>();
+    for (const item of raw) {
+      const valid = validateStoredIdentity(item);
+      if (valid) byPubkey.set(valid.pubkey, valid);
+    }
+    return [...byPubkey.values()].sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  return {
+    async listPublicAccounts(): Promise<SharedLoginAccount[]> {
+      const identities = await readValidated();
+      return identities.map(toPublicAccount);
+    },
+
+    async listStoredIdentities(): Promise<StoredSharedLoginIdentity[]> {
+      return readValidated();
+    },
+
+    async createIdentity(createOptions = {}): Promise<SharedLoginAccount> {
+      const name = normalizeSharedLoginName(createOptions.name);
+      const signupRequestId = normalizeSignupRequestId(createOptions.signupRequestId);
+      const createdByOrigin = createOptions.createdByOrigin;
+
+      return withLock(async () => {
+        const identities = await readValidated();
+        if (signupRequestId) {
+          const existing = identities.find((item) =>
+            item.signupRequestId === signupRequestId
+            && (!createdByOrigin || !item.createdByOrigin || item.createdByOrigin === createdByOrigin),
+          );
+          if (existing) {
+            if (name && existing.name !== name) {
+              existing.name = name;
+              existing.updatedAt = now();
+              await store.writeAll(identities);
+            }
+            return toPublicAccount(existing);
+          }
+        }
+
+        const secretKey = generateSecretKey();
+        const pubkey = getPublicKey(secretKey).toLowerCase();
+        const nsec = nip19.nsecEncode(secretKey);
+        const timestamp = now();
+        const next: StoredSharedLoginIdentity = {
+          pubkey,
+          nsec,
+          ...(name ? { name } : {}),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          ...(createdByOrigin ? { createdByOrigin } : {}),
+          ...(signupRequestId ? { signupRequestId } : {}),
+        };
+        identities.push(next);
+        await store.writeAll(identities);
+        return toPublicAccount(next);
+      });
+    },
+
+    async importNsec(rawNsec: string, importOptions = {}): Promise<SharedLoginAccount> {
+      const trimmed = rawNsec.trim();
+      let decoded: ReturnType<typeof nip19.decode>;
+      try {
+        decoded = nip19.decode(trimmed);
+      } catch {
+        throw new SharedLoginError('INVALID_REQUEST', 'Enter a valid nsec secret key.');
+      }
+      if (decoded.type !== 'nsec') {
+        throw new SharedLoginError('INVALID_REQUEST', 'Enter a valid nsec secret key.');
+      }
+      const secretKey = decoded.data as Uint8Array;
+      const pubkey = getPublicKey(secretKey).toLowerCase();
+      const canonicalNsec = nip19.nsecEncode(secretKey);
+      const name = normalizeSharedLoginName(importOptions.name);
+
+      return withLock(async () => {
+        const identities = await readValidated();
+        const existing = identities.find((item) => item.pubkey === pubkey);
+        const timestamp = now();
+        if (existing) {
+          if (name) {
+            existing.name = name;
+            existing.updatedAt = timestamp;
+            await store.writeAll(identities);
+          }
+          return toPublicAccount(existing);
+        }
+        const created: StoredSharedLoginIdentity = {
+          pubkey,
+          nsec: canonicalNsec,
+          ...(name ? { name } : {}),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        identities.push(created);
+        await store.writeAll(identities);
+        return toPublicAccount(created);
+      });
+    },
+
+    async updateMetadata(pubkey: string, metadata: { name?: string }): Promise<SharedLoginAccount> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+      }
+      const name = normalizeSharedLoginName(metadata.name);
+      return withLock(async () => {
+        const identities = await readValidated();
+        const target = identities.find((item) => item.pubkey === normalizedPubkey);
+        if (!target) {
+          throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Shared identity not found.');
+        }
+        if (name !== undefined && target.name !== name) {
+          target.name = name;
+          target.updatedAt = now();
+          await store.writeAll(identities);
+        }
+        return toPublicAccount(target);
+      });
+    },
+
+    async removeIdentity(pubkey: string): Promise<boolean> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) return false;
+      return withLock(async () => {
+        const identities = await readValidated();
+        const remaining = identities.filter((item) => item.pubkey !== normalizedPubkey);
+        if (remaining.length === identities.length) return false;
+        await store.writeAll(remaining);
+        return true;
+      });
+    },
+
+    async hasIdentity(pubkey: string): Promise<boolean> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) return false;
+      const identities = await readValidated();
+      return identities.some((item) => item.pubkey === normalizedPubkey);
+    },
+
+    async signEventForPubkey(pubkey: string, draft: EventTemplate): Promise<Event> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+      }
+      const cleanDraft = sanitizeSharedLoginEventDraft(draft, normalizedPubkey);
+      const identities = await readValidated();
+      const identity = identities.find((item) => item.pubkey === normalizedPubkey);
+      if (!identity) {
+        throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
+      }
+      const decoded = nip19.decode(identity.nsec);
+      if (decoded.type !== 'nsec') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
+      }
+      const secretKey = decoded.data as Uint8Array;
+      if (getPublicKey(secretKey).toLowerCase() !== normalizedPubkey) {
+        throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key mismatch.');
+      }
+      const signed = finalizeEvent(cleanDraft, secretKey);
+      return verifySharedLoginSignedEvent(signed, normalizedPubkey, cleanDraft);
+    },
+  };
+}
+
+export interface SharedLoginBridgeHostOptions {
+  vault: SharedLoginVault;
+  allowedOrigins?: readonly string[];
+  win?: {
+    parent: unknown;
+    addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+    removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  };
+}
+
+export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOptions) {
+  const allowedOrigins = new Set(
+    (options.allowedOrigins ?? DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS).map(normalizeOrigin),
+  );
+  const hostWindow = options.win ?? (typeof window !== 'undefined' ? window : null);
+
+  async function dispatch(
+    request: SharedLoginBridgeRequest,
+    callerOrigin: string,
+  ): Promise<SharedLoginBridgeResponse> {
+    const id = request.id;
+    try {
+      switch (request.method) {
+        case 'ping':
+          return {
+            protocol: SHARED_LOGIN_PROTOCOL,
+            id,
+            ok: true,
+            result: { version: 1 },
+          };
+        case 'listAccounts': {
+          const accounts = await options.vault.listPublicAccounts();
+          return {
+            protocol: SHARED_LOGIN_PROTOCOL,
+            id,
+            ok: true,
+            result: { accounts },
+          };
+        }
+        case 'createAccount': {
+          const params = request.params ?? {};
+          const account = await options.vault.createIdentity({
+            name: typeof params.name === 'string' ? params.name : undefined,
+            signupRequestId: typeof params.signupRequestId === 'string' ? params.signupRequestId : undefined,
+            createdByOrigin: callerOrigin,
+          });
+          return {
+            protocol: SHARED_LOGIN_PROTOCOL,
+            id,
+            ok: true,
+            result: { account },
+          };
+        }
+        case 'updateAccountMetadata': {
+          const params = request.params ?? {};
+          if (typeof params.pubkey !== 'string') {
+            throw new SharedLoginError('INVALID_REQUEST', 'Missing pubkey.');
+          }
+          const account = await options.vault.updateMetadata(params.pubkey, {
+            name: typeof params.name === 'string' ? params.name : undefined,
+          });
+          return {
+            protocol: SHARED_LOGIN_PROTOCOL,
+            id,
+            ok: true,
+            result: { account },
+          };
+        }
+        case 'getPublicKey': {
+          const params = request.params ?? {};
+          if (params.pubkey !== undefined) {
+            const requested = normalizeSharedLoginPubkey(params.pubkey);
+            if (!requested) {
+              throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+            }
+            if (!(await options.vault.hasIdentity(requested))) {
+              throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
+            }
+            return {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { pubkey: requested },
+            };
+          }
+          const accounts = await options.vault.listPublicAccounts();
+          const latest = accounts.at(-1);
+          if (!latest) {
+            throw new SharedLoginError('NO_ACCOUNT', 'No shared identity exists yet.');
+          }
+          return {
+            protocol: SHARED_LOGIN_PROTOCOL,
+            id,
+            ok: true,
+            result: { pubkey: latest.pubkey },
+          };
+        }
+        case 'signEvent': {
+          const params = request.params ?? {};
+          if (typeof params.pubkey !== 'string') {
+            throw new SharedLoginError('INVALID_REQUEST', 'Signing requires an explicit bound pubkey.');
+          }
+          const signed = await options.vault.signEventForPubkey(
+            params.pubkey,
+            params.event as EventTemplate,
+          );
+          return {
+            protocol: SHARED_LOGIN_PROTOCOL,
+            id,
+            ok: true,
+            result: { event: signed },
+          };
+        }
+        default:
+          throw new SharedLoginError('INVALID_REQUEST', 'Unsupported method.');
+      }
+    } catch (error) {
+      const code = error instanceof SharedLoginError ? error.code : 'SIGNING_FAILED';
+      const message = error instanceof SharedLoginError ? error.message : 'Shared login request failed.';
+      return {
+        protocol: SHARED_LOGIN_PROTOCOL,
+        id,
+        ok: false,
+        error: { code, message },
+      };
+    }
+  }
+
+  function onMessage(event: MessageEvent): void {
+    if (!hostWindow) return;
+    // Must be embedded in a parent frame, and message must come from exact parent window & exact allowed origin.
+    if (hostWindow.parent === hostWindow) return;
+    if (event.source !== hostWindow.parent) return;
+    if (!allowedOrigins.has(event.origin)) return;
+
+    const data = event.data as Partial<SharedLoginBridgeRequest> | null;
+    if (!data || typeof data !== 'object' || data.protocol !== SHARED_LOGIN_PROTOCOL) return;
+    if (typeof data.id !== 'string' || !data.id || typeof data.method !== 'string') return;
+
+    const callerOrigin = event.origin;
+    const replyTarget = event.source as { postMessage?: (message: unknown, targetOrigin: string) => void } | null;
+    if (!replyTarget || typeof replyTarget.postMessage !== 'function') return;
+
+    void dispatch(data as SharedLoginBridgeRequest, callerOrigin).then((response) => {
+      try {
+        replyTarget.postMessage(response, callerOrigin);
+      } catch {
+        // Parent frame navigated away before response could be posted.
+      }
+    });
+  }
+
+  function start(): () => void {
+    if (!hostWindow) return () => {};
+    hostWindow.addEventListener('message', onMessage);
+    return () => {
+      hostWindow.removeEventListener('message', onMessage);
+    };
+  }
+
+  return {
+    allowedOrigins,
+    dispatch,
+    onMessage,
+    start,
+  };
+}
