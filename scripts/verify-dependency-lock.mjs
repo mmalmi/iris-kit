@@ -13,6 +13,22 @@ const dependencies = [
     integrity:
       "sha512-TEj6L70hZrOkymftVo08UQSd0HQHz+R7BFYel1XrL/RJTnq2hAmbRYMVSHhCzyh2HPK489hO4GlYwP7Jubqlvg==",
   },
+  {
+    packageName: "@hashtree/nostr",
+    consumer: "@iris/hashtree-app",
+    consumerManifest: "packages/hashtree-app/package.json",
+    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.74/hashtree-nostr-0.2.16.tgz",
+    integrity:
+      "sha512-onWv4/IiNne+B/juFP569PiCiS4lMnAjVhf2D+VU8g94mAp1TmS9PABQ+o/eDLvtfkcddjwWQy94YBuzTr4pTw==",
+  },
+  {
+    packageName: "@hashtree/worker",
+    consumer: "@iris/hashtree-app",
+    consumerManifest: "packages/hashtree-app/package.json",
+    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.74/hashtree-worker-0.4.43.tgz",
+    integrity:
+      "sha512-dmCfY2mC+9njNwiCiOzw5g4QsXC6CIwe33N4dKk6c8ML6he3meTKCIUwvnwpI6D8FYPY5uG1ojlRfe0RhAw4Yw==",
+  },
 ];
 const runtimeDependencies = [
   {

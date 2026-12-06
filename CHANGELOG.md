@@ -1,5 +1,9 @@
 # Changelog
 
+## runtime-v0.2.28
+
+- Release `@iris/hashtree-app` 0.2.2: re-export generic Hashtree browser/SW runtime modules (`swFileBridge`, `swFileRequest`, `swWorkerPort`, `swResponseHeaders`, `sequentialStreamWriter`, `htreeDebug`, `TransportUsageLedger`, `gitignore`, `directory`) from `@hashtree/worker@0.4.43` and `resolvePublishLabels` from `@hashtree/nostr@0.2.16` (`hashtree-ts-runtime-v0.5.74`).
+
 ## runtime-v0.2.26
 
 - Release `@iris/hashtree-app` 0.2.0: consolidate shared Hashtree web app runtime modules (`playableMedia`, `htreeDebug`, `swFileRequest`, `sequentialStreamWriter` with reader cancellation propagation, `swWorkerPort` with event-driven wakeup, `swResponseHeaders`, `swFileBridge`, `transportUsage` with batched idle-free writes and custom storage keys, and `router`).
