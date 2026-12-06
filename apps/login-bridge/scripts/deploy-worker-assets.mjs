@@ -72,6 +72,7 @@ async function main() {
         directory: path.relative(appDir, stageDir),
         binding: 'ASSETS',
         run_worker_first: true,
+        html_handling: 'none',
       },
     };
     await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
