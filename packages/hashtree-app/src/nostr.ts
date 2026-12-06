@@ -1,6 +1,8 @@
-import type { Event, EventTemplate, Filter } from 'nostr-tools';
+import type { Event, EventTemplate } from 'nostr-tools/pure';
+import type { Filter } from 'nostr-tools/filter';
 
-export type { Event, EventTemplate, Filter } from 'nostr-tools';
+export type { Event, EventTemplate } from 'nostr-tools/pure';
+export type { Filter } from 'nostr-tools/filter';
 
 export interface EventSigner {
   getPublicKey(): string | Promise<string>;

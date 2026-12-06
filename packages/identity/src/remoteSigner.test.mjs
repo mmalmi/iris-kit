@@ -136,3 +136,78 @@ test('only safe authorization links reach the caller', async () => {
     await signer.close();
   }
 });
+
+test('inlined NIP-46 ignores malformed/unmatched relay traffic, switches relays, and surfaces signer errors', async () => {
+  const switchedRelay = 'wss://switched.example/';
+  const subscribedRelays = [];
+  const publishedRelays = [];
+  const listeners = new Set();
+  let failNextSign = false;
+  const transport = {
+    subscribe(relays, filters, receive) {
+      subscribedRelays.push(relays);
+      listeners.add(receive);
+      return { close: () => listeners.delete(receive) };
+    },
+    async publish(relays, event) {
+      publishedRelays.push(relays);
+      const conversation = nip44.v2.utils.getConversationKey(bunkerKey, event.pubkey);
+      const req = JSON.parse(nip44.v2.decrypt(event.content, conversation));
+      let payload;
+      if (req.method === 'connect') payload = { id: req.id, result: 'ack' };
+      else if (req.method === 'switch_relays') payload = { id: req.id, result: JSON.stringify([switchedRelay]) };
+      else if (req.method === 'get_public_key') payload = { id: req.id, result: getPublicKey(signingKey) };
+      else if (req.method === 'sign_event' && failNextSign) payload = { id: req.id, error: 'denied by user' };
+      else if (req.method === 'sign_event') {
+        payload = { id: req.id, result: JSON.stringify(finalizeEvent(JSON.parse(req.params[0]), signingKey)) };
+      } else {
+        throw new Error(`Unexpected method ${req.method}`);
+      }
+      const validReply = finalizeEvent({
+        kind: 24133,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', event.pubkey]],
+        content: nip44.v2.encrypt(JSON.stringify(payload), conversation),
+      }, bunkerKey);
+      const wrongAuthorEvent = finalizeEvent({
+        kind: 24133,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', event.pubkey]],
+        content: 'not-nip44',
+      }, signingKey);
+      const wrongKindEvent = finalizeEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', event.pubkey]],
+        content: 'noise',
+      }, bunkerKey);
+      queueMicrotask(() => {
+        for (const receive of [...listeners]) {
+          receive(wrongAuthorEvent);
+          receive(wrongKindEvent);
+          receive({ ...validReply, sig: '0'.repeat(128) });
+          receive(validReply);
+        }
+      });
+    },
+  };
+
+  const signer = await connectRemoteNostrIdentitySigner({
+    ...options(transport),
+    switchRelays: true,
+  });
+  assert.deepEqual(subscribedRelays, [[relay], [switchedRelay]]);
+  assert.equal(signer.connection, `bunker://${bunkerPubkey}?relay=${encodeURIComponent(switchedRelay)}`);
+  assert.deepEqual(publishedRelays.at(-1), [switchedRelay]);
+
+  const signed = await signer.signEvent({ kind: 1, created_at: 100, content: 'ok', tags: [] });
+  assert.equal(verifyEvent(signed), true);
+  assert.deepEqual(publishedRelays.at(-1), [switchedRelay]);
+
+  failNextSign = true;
+  await assert.rejects(
+    signer.signEvent({ kind: 1, created_at: 101, content: 'deny', tags: [] }),
+    /denied by user/,
+  );
+  assert.equal(listeners.size, 0);
+});

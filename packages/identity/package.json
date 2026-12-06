@@ -69,7 +69,7 @@
     "test": "pnpm build && node --test src/*.test.mjs"
   },
   "dependencies": {
-    "nostr-tools": "2.23.5"
+    "nostr-tools": "^2.23.5"
   },
   "peerDependencies": {
     "nostr-social-graph": "*"

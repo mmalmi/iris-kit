@@ -1511,19 +1511,32 @@ export interface SharedLoginVault {
   nip44DecryptForPubkey(pubkey: string, senderPubkey: string, ciphertext: string): Promise<string>;
 }
 
-function validateStoredIdentity(value: unknown): StoredSharedLoginIdentity | null {
+const MAX_CACHED_VAULT_KEYS = 32;
+const MAX_CACHED_VAULT_CONVERSATION_KEYS = 128;
+
+interface CachedVaultKey {
+  readonly secretKey: Uint8Array;
+  readonly pubkey: string;
+  readonly npub: string;
+  readonly conversationKeys: Map<string, Uint8Array>;
+}
+
+function wipeCachedVaultKey(entry: CachedVaultKey): void {
+  entry.secretKey.fill(0);
+  for (const key of entry.conversationKeys.values()) key.fill(0);
+  entry.conversationKeys.clear();
+}
+
+function validateStoredIdentity(
+  value: unknown,
+  resolveKey: (nsec: string) => CachedVaultKey | null,
+): StoredSharedLoginIdentity | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Record<string, unknown>;
   const pubkey = normalizeSharedLoginPubkey(candidate.pubkey);
   if (!pubkey || typeof candidate.nsec !== 'string') return null;
-  try {
-    const decoded = nip19.decode(candidate.nsec);
-    if (decoded.type !== 'nsec') return null;
-    const derivedPubkey = getPublicKey(decoded.data as Uint8Array).toLowerCase();
-    if (derivedPubkey !== pubkey) return null;
-  } catch {
-    return null;
-  }
+  const cached = resolveKey(candidate.nsec);
+  if (!cached || cached.pubkey !== pubkey) return null;
   const createdAt = typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
     ? candidate.createdAt
     : Date.now();
@@ -1544,28 +1557,101 @@ function validateStoredIdentity(value: unknown): StoredSharedLoginIdentity | nul
   };
 }
 
-function toPublicAccount(identity: StoredSharedLoginIdentity): SharedLoginAccount {
-  return {
-    pubkey: identity.pubkey,
-    npub: nip19.npubEncode(identity.pubkey),
-    ...(identity.name ? { name: identity.name } : {}),
-    createdAt: identity.createdAt,
-  };
-}
-
 export function createSharedLoginVault(
   store: SharedLoginVaultStore,
   options: { withLock?: <T>(fn: () => Promise<T>) => Promise<T>; now?: () => number } = {},
 ): SharedLoginVault {
   const withLock = options.withLock ?? (async <T>(fn: () => Promise<T>) => fn());
   const now = options.now ?? (() => Date.now());
+  const decodedKeyCache = new Map<string, CachedVaultKey>();
+
+  function evictCachedKey(nsec: string): void {
+    const existing = decodedKeyCache.get(nsec);
+    if (!existing) return;
+    wipeCachedVaultKey(existing);
+    decodedKeyCache.delete(nsec);
+  }
+
+  function cacheDecodedKey(nsec: string, secretKey: Uint8Array, pubkey: string): CachedVaultKey {
+    const existing = decodedKeyCache.get(nsec);
+    if (existing) {
+      decodedKeyCache.delete(nsec);
+      decodedKeyCache.set(nsec, existing);
+      return existing;
+    }
+    if (decodedKeyCache.size >= MAX_CACHED_VAULT_KEYS) {
+      const oldest = decodedKeyCache.keys().next().value;
+      if (oldest !== undefined) evictCachedKey(oldest);
+    }
+    const entry: CachedVaultKey = {
+      secretKey: new Uint8Array(secretKey),
+      pubkey,
+      npub: nip19.npubEncode(pubkey),
+      conversationKeys: new Map(),
+    };
+    decodedKeyCache.set(nsec, entry);
+    return entry;
+  }
+
+  function resolveCachedKey(nsec: string): CachedVaultKey | null {
+    const existing = decodedKeyCache.get(nsec);
+    if (existing) {
+      decodedKeyCache.delete(nsec);
+      decodedKeyCache.set(nsec, existing);
+      return existing;
+    }
+    try {
+      const decoded = nip19.decode(nsec);
+      if (decoded.type !== 'nsec') return null;
+      const secretKey = decoded.data as Uint8Array;
+      const pubkey = getPublicKey(secretKey).toLowerCase();
+      return cacheDecodedKey(nsec, secretKey, pubkey);
+    } catch {
+      return null;
+    }
+  }
+
+  function getCachedConversationKey(entry: CachedVaultKey, peerPubkey: string): Uint8Array {
+    const existing = entry.conversationKeys.get(peerPubkey);
+    if (existing) {
+      entry.conversationKeys.delete(peerPubkey);
+      entry.conversationKeys.set(peerPubkey, existing);
+      return existing;
+    }
+    const derived = nip44.v2.utils.getConversationKey(entry.secretKey, peerPubkey);
+    if (entry.conversationKeys.size >= MAX_CACHED_VAULT_CONVERSATION_KEYS) {
+      const oldest = entry.conversationKeys.keys().next().value;
+      if (oldest !== undefined) {
+        entry.conversationKeys.get(oldest)?.fill(0);
+        entry.conversationKeys.delete(oldest);
+      }
+    }
+    entry.conversationKeys.set(peerPubkey, derived);
+    return derived;
+  }
+
+  function toPublicAccount(identity: StoredSharedLoginIdentity): SharedLoginAccount {
+    return {
+      pubkey: identity.pubkey,
+      npub: decodedKeyCache.get(identity.nsec)?.npub ?? nip19.npubEncode(identity.pubkey),
+      ...(identity.name ? { name: identity.name } : {}),
+      createdAt: identity.createdAt,
+    };
+  }
 
   async function readValidated(): Promise<StoredSharedLoginIdentity[]> {
     const raw = await store.readAll();
     const byPubkey = new Map<string, StoredSharedLoginIdentity>();
+    const activeNsecs = new Set<string>();
     for (const item of raw) {
-      const valid = validateStoredIdentity(item);
-      if (valid) byPubkey.set(valid.pubkey, valid);
+      const valid = validateStoredIdentity(item, resolveCachedKey);
+      if (valid) {
+        byPubkey.set(valid.pubkey, valid);
+        activeNsecs.add(valid.nsec);
+      }
+    }
+    for (const cachedNsec of [...decodedKeyCache.keys()]) {
+      if (!activeNsecs.has(cachedNsec)) evictCachedKey(cachedNsec);
     }
     return [...byPubkey.values()].sort((a, b) => a.createdAt - b.createdAt);
   }
@@ -1603,21 +1689,26 @@ export function createSharedLoginVault(
         }
 
         const secretKey = generateSecretKey();
-        const pubkey = getPublicKey(secretKey).toLowerCase();
-        const nsec = nip19.nsecEncode(secretKey);
-        const timestamp = now();
-        const next: StoredSharedLoginIdentity = {
-          pubkey,
-          nsec,
-          ...(name ? { name } : {}),
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          ...(createdByOrigin ? { createdByOrigin } : {}),
-          ...(signupRequestId ? { signupRequestId } : {}),
-        };
-        identities.push(next);
-        await store.writeAll(identities);
-        return toPublicAccount(next);
+        try {
+          const pubkey = getPublicKey(secretKey).toLowerCase();
+          const nsec = nip19.nsecEncode(secretKey);
+          const timestamp = now();
+          const next: StoredSharedLoginIdentity = {
+            pubkey,
+            nsec,
+            ...(name ? { name } : {}),
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            ...(createdByOrigin ? { createdByOrigin } : {}),
+            ...(signupRequestId ? { signupRequestId } : {}),
+          };
+          identities.push(next);
+          await store.writeAll(identities);
+          cacheDecodedKey(nsec, secretKey, pubkey);
+          return toPublicAccount(next);
+        } finally {
+          secretKey.fill(0);
+        }
       });
     },
 
@@ -1638,27 +1729,33 @@ export function createSharedLoginVault(
       const name = normalizeSharedLoginName(importOptions.name);
 
       return withLock(async () => {
-        const identities = await readValidated();
-        const existing = identities.find((item) => item.pubkey === pubkey);
-        const timestamp = now();
-        if (existing) {
-          if (name) {
-            existing.name = name;
-            existing.updatedAt = timestamp;
-            await store.writeAll(identities);
+        try {
+          const identities = await readValidated();
+          const existing = identities.find((item) => item.pubkey === pubkey);
+          const timestamp = now();
+          if (existing) {
+            if (name) {
+              existing.name = name;
+              existing.updatedAt = timestamp;
+              await store.writeAll(identities);
+            }
+            cacheDecodedKey(existing.nsec, secretKey, pubkey);
+            return toPublicAccount(existing);
           }
-          return toPublicAccount(existing);
+          const created: StoredSharedLoginIdentity = {
+            pubkey,
+            nsec: canonicalNsec,
+            ...(name ? { name } : {}),
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          identities.push(created);
+          await store.writeAll(identities);
+          cacheDecodedKey(canonicalNsec, secretKey, pubkey);
+          return toPublicAccount(created);
+        } finally {
+          secretKey.fill(0);
         }
-        const created: StoredSharedLoginIdentity = {
-          pubkey,
-          nsec: canonicalNsec,
-          ...(name ? { name } : {}),
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        };
-        identities.push(created);
-        await store.writeAll(identities);
-        return toPublicAccount(created);
       });
     },
 
@@ -1691,6 +1788,9 @@ export function createSharedLoginVault(
         const remaining = identities.filter((item) => item.pubkey !== normalizedPubkey);
         if (remaining.length === identities.length) return false;
         await store.writeAll(remaining);
+        for (const [nsec, cached] of [...decodedKeyCache.entries()]) {
+          if (cached.pubkey === normalizedPubkey) evictCachedKey(nsec);
+        }
         return true;
       });
     },
@@ -1713,15 +1813,14 @@ export function createSharedLoginVault(
       if (!identity) {
         throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
       }
-      const decoded = nip19.decode(identity.nsec);
-      if (decoded.type !== 'nsec') {
+      const cached = resolveCachedKey(identity.nsec);
+      if (!cached) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
       }
-      const secretKey = decoded.data as Uint8Array;
-      if (getPublicKey(secretKey).toLowerCase() !== normalizedPubkey) {
+      if (cached.pubkey !== normalizedPubkey) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key mismatch.');
       }
-      const signed = finalizeEvent(cleanDraft, secretKey);
+      const signed = finalizeEvent(cleanDraft, cached.secretKey);
       return verifySharedLoginSignedEvent(signed, normalizedPubkey, cleanDraft);
     },
 
@@ -1739,16 +1838,15 @@ export function createSharedLoginVault(
       if (!identity) {
         throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
       }
-      const decoded = nip19.decode(identity.nsec);
-      if (decoded.type !== 'nsec') {
+      const cached = resolveCachedKey(identity.nsec);
+      if (!cached) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
       }
-      const secretKey = decoded.data as Uint8Array;
-      if (getPublicKey(secretKey).toLowerCase() !== normalizedPubkey) {
+      if (cached.pubkey !== normalizedPubkey) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key mismatch.');
       }
       try {
-        const conversationKey = nip44.v2.utils.getConversationKey(secretKey, normalizedRecipient);
+        const conversationKey = getCachedConversationKey(cached, normalizedRecipient);
         return nip44.v2.encrypt(plaintext, conversationKey);
       } catch {
         throw new SharedLoginError('SIGNING_FAILED', 'NIP-44 encryption failed.');
@@ -1769,16 +1867,15 @@ export function createSharedLoginVault(
       if (!identity) {
         throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
       }
-      const decoded = nip19.decode(identity.nsec);
-      if (decoded.type !== 'nsec') {
+      const cached = resolveCachedKey(identity.nsec);
+      if (!cached) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
       }
-      const secretKey = decoded.data as Uint8Array;
-      if (getPublicKey(secretKey).toLowerCase() !== normalizedPubkey) {
+      if (cached.pubkey !== normalizedPubkey) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key mismatch.');
       }
       try {
-        const conversationKey = nip44.v2.utils.getConversationKey(secretKey, normalizedSender);
+        const conversationKey = getCachedConversationKey(cached, normalizedSender);
         return nip44.v2.decrypt(ciphertext, conversationKey);
       } catch {
         throw new SharedLoginError('SIGNING_FAILED', 'NIP-44 decryption failed.');

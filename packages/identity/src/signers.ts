@@ -30,22 +30,45 @@ export interface Nip46LikeSigner {
   nip44Decrypt?(senderPubkey: string, ciphertext: string): Awaitable<string>;
 }
 
+const MAX_CACHED_CONVERSATION_KEYS = 128;
+
 export function createNostrIdentitySignerFromSecretKey(
   secretKey: Uint8Array,
   method: NostrIdentityEventSigner['method'] = 'secret_key',
 ): NostrIdentityEventSigner {
   const signerPubkey = getPublicKey(secretKey);
+  const conversationKeys = new Map<string, Uint8Array>();
+
+  const getConversationKey = (peerPubkey: string): Uint8Array => {
+    const cached = conversationKeys.get(peerPubkey);
+    if (cached) {
+      conversationKeys.delete(peerPubkey);
+      conversationKeys.set(peerPubkey, cached);
+      return cached;
+    }
+    const derived = nip44.v2.utils.getConversationKey(secretKey, peerPubkey);
+    if (conversationKeys.size >= MAX_CACHED_CONVERSATION_KEYS) {
+      const oldestKey = conversationKeys.keys().next().value;
+      if (oldestKey !== undefined) {
+        conversationKeys.get(oldestKey)?.fill(0);
+        conversationKeys.delete(oldestKey);
+      }
+    }
+    conversationKeys.set(peerPubkey, derived);
+    return derived;
+  };
+
   return {
     method,
     getPublicKey: () => signerPubkey,
     signEvent: (draft) => finalizeEvent(cloneDraft(draft), secretKey),
     nip44Encrypt: (recipientPubkey, plaintext) => nip44.v2.encrypt(
       plaintext,
-      nip44.v2.utils.getConversationKey(secretKey, requireHexPubkey(recipientPubkey, 'recipient')),
+      getConversationKey(requireHexPubkey(recipientPubkey, 'recipient')),
     ),
     nip44Decrypt: (senderPubkey, ciphertext) => nip44.v2.decrypt(
       ciphertext,
-      nip44.v2.utils.getConversationKey(secretKey, requireHexPubkey(senderPubkey, 'sender')),
+      getConversationKey(requireHexPubkey(senderPubkey, 'sender')),
     ),
   };
 }

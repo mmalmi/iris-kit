@@ -529,3 +529,37 @@ test('generic shared Hashtree block store and per-writer refs support PostMessag
   assert.equal(socialPair.appendedFrames.length, 1);
   assert.equal(videoPair.appendedFrames.length, 1);
 });
+
+test('vault key and NIP-44 conversation caches stay accurate across repeated calls, removal, and external store changes', async () => {
+  let entries = [];
+  const vault = createSharedLoginVault({
+    async readAll() { return structuredClone(entries); },
+    async writeAll(next) { entries = structuredClone(next); },
+  });
+  const alice = await vault.createIdentity({ name: 'Alice' });
+  const bob = await vault.createIdentity({ name: 'Bob' });
+  const carol = await vault.createIdentity({ name: 'Carol' });
+
+  // Repeated encrypt/decrypt hits cached keys and conversation keys for multiple peers.
+  for (let i = 0; i < 5; i += 1) {
+    const c1 = await vault.nip44EncryptForPubkey(alice.pubkey, bob.pubkey, `ab-${i}`);
+    assert.equal(await vault.nip44DecryptForPubkey(bob.pubkey, alice.pubkey, c1), `ab-${i}`);
+    const c2 = await vault.nip44EncryptForPubkey(alice.pubkey, carol.pubkey, `ac-${i}`);
+    assert.equal(await vault.nip44DecryptForPubkey(carol.pubkey, alice.pubkey, c2), `ac-${i}`);
+  }
+
+  // Removing an identity prevents further signing/NIP-44 calls.
+  assert.equal(await vault.removeIdentity(carol.pubkey), true);
+  await assert.rejects(
+    () => vault.nip44EncryptForPubkey(carol.pubkey, alice.pubkey, 'nope'),
+    (error) => error instanceof SharedLoginError && error.code === 'ACCOUNT_NOT_FOUND',
+  );
+
+  // External storage removal (e.g. another tab) is also honored immediately.
+  entries = entries.filter((entry) => entry.pubkey !== bob.pubkey);
+  assert.deepEqual((await vault.listPublicAccounts()).map((a) => a.pubkey), [alice.pubkey]);
+  await assert.rejects(
+    () => vault.nip44DecryptForPubkey(bob.pubkey, alice.pubkey, 'x'.repeat(140)),
+    (error) => error instanceof SharedLoginError && error.code === 'ACCOUNT_NOT_FOUND',
+  );
+});

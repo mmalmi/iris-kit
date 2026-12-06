@@ -42,7 +42,7 @@ importers:
   packages/identity:
     dependencies:
       nostr-tools:
-        specifier: 2.23.5
+        specifier: ^2.23.5
         version: 2.23.5(typescript@5.9.3)
     devDependencies:
       nostr-social-graph:

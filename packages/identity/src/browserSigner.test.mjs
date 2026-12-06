@@ -55,3 +55,28 @@ test('pairs, restores offline, signs and encrypts with a single-use link on the 
   assert.equal(requests.at(-1).method, 'get_public_key');
   assert.equal(requests.filter(x => x.method === 'connect').length, 1);
 });
+
+test('browser transport fails promptly when relay rejects published event with OK false', async t => {
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(relay, 'listening');
+  t.after(() => { for (const socket of relay.clients) socket.terminate(); relay.close(); });
+  const remote = generateSecretKey();
+  relay.on('connection', socket => {
+    socket.on('message', raw => {
+      const [type, value] = JSON.parse(raw);
+      if (type === 'REQ') {
+        socket.send('not-valid-json');
+        socket.send(JSON.stringify(['NOTICE', 'hi']));
+        return;
+      }
+      if (type === 'EVENT') {
+        socket.send(JSON.stringify(['OK', value.id, false, 'blocked']));
+      }
+    });
+  });
+  const url = 'ws://127.0.0.1:' + relay.address().port;
+  const connection = 'bunker://' + getPublicKey(remote) + '?relay=' + encodeURIComponent(url) + '&secret=once';
+  const started = Date.now();
+  await assert.rejects(pairBrowserSigner(connection), /Signer request failed/);
+  assert.ok(Date.now() - started < 2000, 'should fail promptly instead of waiting for RPC timeout');
+});

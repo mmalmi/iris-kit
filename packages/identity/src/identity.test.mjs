@@ -1036,3 +1036,22 @@ test('browser session helpers persist, restore, publish, and clear NostrIdentity
   clearNostrIdentitySession({ storage, key: 'chat-session' });
   assert.equal(loadNostrIdentitySession({ storage, key: 'chat-session' }), null);
 });
+
+test('secret-key signer caches NIP-44 conversation keys cleanly across repeated peer traffic', async () => {
+  const aliceKey = generateSecretKey();
+  const bobKey = generateSecretKey();
+  const carolKey = generateSecretKey();
+  const alice = createNostrIdentitySignerFromNsec(nip19.nsecEncode(aliceKey));
+  const bob = createNostrIdentitySignerFromNsec(nip19.nsecEncode(bobKey));
+  const carol = createNostrIdentitySignerFromNsec(nip19.nsecEncode(carolKey));
+  const alicePub = await alice.getPublicKey();
+  const bobPub = await bob.getPublicKey();
+  const carolPub = await carol.getPublicKey();
+
+  for (let i = 0; i < 4; i += 1) {
+    const ab = await alice.nip44Encrypt(bobPub, `hello-bob-${i}`);
+    assert.equal(await bob.nip44Decrypt(alicePub, ab), `hello-bob-${i}`);
+    const ac = await alice.nip44Encrypt(carolPub, `hello-carol-${i}`);
+    assert.equal(await carol.nip44Decrypt(alicePub, ac), `hello-carol-${i}`);
+  }
+});
