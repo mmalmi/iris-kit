@@ -12,7 +12,7 @@
         <div class="badge">Iris Shared Signer</div>
         <h1>Secret key backup &amp; recovery</h1>
         <p class="subtitle">
-          Keys created by the Iris shared login pilot stay on <code>login.iris.to</code> and are never sent to app origins.
+          Identities managed by Iris shared login stay on <code>login.iris.to</code> and work across <code>*.iris.to</code> apps.
           Back up your secret key (<code>nsec</code>) somewhere safe so you can always recover your profile.
         </p>
       </header>
@@ -20,6 +20,7 @@
       <section class="panel" aria-labelledby="identities-heading">
         <div class="panel-head">
           <h2 id="identities-heading">Saved identities in this browser</h2>
+          <button id="sign-out-all" type="button" class="btn" hidden>Sign out</button>
         </div>
         <div id="status" class="status" role="status" aria-live="polite"></div>
         <div id="identities" class="identity-list"></div>
@@ -35,6 +36,23 @@
           </label>
           <button type="submit" class="btn btn-primary">Import key</button>
           <div id="import-error" class="error" role="alert"></div>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="remote-signer-heading">
+        <h2 id="remote-signer-heading">Connect a remote signer (NIP-46)</h2>
+        <p class="hint">Pair a <code>bunker://</code> signer once to reuse it across Iris web apps.</p>
+        <form id="remote-signer-form" class="import-form">
+          <label class="field">
+            <span>Signer connection link (<code>bunker://…</code>)</span>
+            <input id="remote-bunker" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="bunker://..." required />
+          </label>
+          <div class="actions">
+            <button id="remote-connect-btn" type="submit" class="btn btn-primary">Connect signer</button>
+            <button id="extension-connect-btn" type="button" class="btn" hidden>Connect browser extension</button>
+          </div>
+          <div id="remote-auth" class="status"></div>
+          <div id="remote-error" class="error" role="alert"></div>
         </form>
       </section>
     </main>

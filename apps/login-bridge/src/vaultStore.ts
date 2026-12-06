@@ -1,7 +1,10 @@
+import { restoreBrowserSigner } from '../../../packages/identity/src/browserSigner.ts';
 import {
   createSharedLoginVault,
   SharedLoginError,
+  type SharedLoginSessionState,
   type SharedLoginVault,
+  type SharedLoginVaultState,
   type SharedLoginVaultStore,
   type StoredSharedLoginIdentity,
 } from '../../../packages/identity/src/sharedLogin.ts';
@@ -16,17 +19,33 @@ interface VaultSnapshot {
   version: 1;
   updatedAt: number;
   identities: StoredSharedLoginIdentity[];
+  session?: SharedLoginSessionState | null;
+}
+
+let persistenceRequested = false;
+
+function requestPersistentStorageBestEffort(): void {
+  if (persistenceRequested) return;
+  persistenceRequested = true;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      void navigator.storage.persist().catch(() => {});
+    }
+  } catch {
+    // Best-effort only.
+  }
 }
 
 function parseSnapshot(raw: unknown): VaultSnapshot | null {
   if (!raw || typeof raw !== 'object') return null;
   if (Array.isArray(raw)) {
-    return { version: 1, updatedAt: 0, identities: raw as StoredSharedLoginIdentity[] };
+    return { version: 1, updatedAt: 0, identities: raw as StoredSharedLoginIdentity[], session: null };
   }
   const obj = raw as Partial<VaultSnapshot>;
   if (!Array.isArray(obj.identities)) return null;
   const updatedAt = typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0;
-  return { version: 1, updatedAt, identities: obj.identities };
+  const session = obj.session && typeof obj.session === 'object' ? obj.session : null;
+  return { version: 1, updatedAt, identities: obj.identities, session };
 }
 
 function readLocalStorageSnapshot(): VaultSnapshot | null {
@@ -119,26 +138,47 @@ async function writeIdbSnapshot(snapshot: VaultSnapshot): Promise<boolean> {
 }
 
 export function createBrowserVaultStore(): SharedLoginVaultStore {
+  async function readLatestSnapshot(): Promise<VaultSnapshot | null> {
+    const ls = readLocalStorageSnapshot();
+    const idb = await readIdbSnapshot();
+    if (ls && idb) {
+      return ls.updatedAt >= idb.updatedAt ? ls : idb;
+    }
+    return ls ?? idb;
+  }
+
+  async function writeSnapshot(identities: StoredSharedLoginIdentity[], session: SharedLoginSessionState | null): Promise<void> {
+    requestPersistentStorageBestEffort();
+    const snapshot: VaultSnapshot = {
+      version: 1,
+      updatedAt: Date.now(),
+      identities,
+      ...(session ? { session } : {}),
+    };
+    const lsOk = writeLocalStorageSnapshot(snapshot);
+    const idbOk = await writeIdbSnapshot(snapshot);
+    if (!lsOk && !idbOk) {
+      throw new SharedLoginError('STORAGE_FAILED', 'Browser storage is unavailable on login.iris.to.');
+    }
+  }
+
   return {
     async readAll(): Promise<StoredSharedLoginIdentity[]> {
-      const ls = readLocalStorageSnapshot();
-      const idb = await readIdbSnapshot();
-      if (ls && idb) {
-        return ls.updatedAt >= idb.updatedAt ? ls.identities : idb.identities;
-      }
-      return (ls ?? idb)?.identities ?? [];
+      return (await readLatestSnapshot())?.identities ?? [];
     },
     async writeAll(identities: StoredSharedLoginIdentity[]): Promise<void> {
-      const snapshot: VaultSnapshot = {
-        version: 1,
-        updatedAt: Date.now(),
-        identities,
+      const existing = await readLatestSnapshot();
+      await writeSnapshot(identities, existing?.session ?? null);
+    },
+    async readState(): Promise<SharedLoginVaultState> {
+      const latest = await readLatestSnapshot();
+      return {
+        identities: latest?.identities ?? [],
+        session: latest?.session ?? null,
       };
-      const lsOk = writeLocalStorageSnapshot(snapshot);
-      const idbOk = await writeIdbSnapshot(snapshot);
-      if (!lsOk && !idbOk) {
-        throw new SharedLoginError('STORAGE_FAILED', 'Browser storage is unavailable on login.iris.to.');
-      }
+    },
+    async writeState(state: SharedLoginVaultState): Promise<void> {
+      await writeSnapshot(state.identities, state.session ?? null);
     },
   };
 }
@@ -157,5 +197,6 @@ async function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
 export function createBrowserSharedLoginVault(): SharedLoginVault {
   return createSharedLoginVault(createBrowserVaultStore(), {
     withLock: withVaultLock,
+    createRemoteSigner: (session) => restoreBrowserSigner(session, { onAuth: () => {} }),
   });
 }

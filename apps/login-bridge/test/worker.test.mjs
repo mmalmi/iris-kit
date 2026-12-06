@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS } from '../../../packages/identity/src/sharedLogin.ts';
 import worker from '../scripts/https-static-assets-worker.mjs';
 
 function createMockEnv(files, extra = {}) {
@@ -36,8 +37,13 @@ test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross
   assert.ok(csp?.includes('frame-ancestors https://social.iris.to https://video.iris.to https://chat.iris.to'));
   assert.ok(csp?.includes('https://meet.iris.to'));
   assert.ok(csp?.includes('https://market.iris.to'));
-  assert.ok(csp?.includes("connect-src 'none'"));
+  assert.ok(csp?.includes("connect-src wss:"));
   assert.ok(csp?.includes("script-src 'self'"));
+  const ancestorsMatch = csp?.match(/frame-ancestors ([^;]+)/);
+  assert.deepEqual(
+    ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean),
+    [...DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS],
+  );
   assert.equal(response.headers.get('x-frame-options'), null);
   assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
   assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin');

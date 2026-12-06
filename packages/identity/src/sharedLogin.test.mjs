@@ -4,20 +4,25 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } fr
 import {
   DEFAULT_SHARED_LOGIN_ORIGIN,
   SHARED_LOGIN_PROTOCOL,
+  SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   SharedLoginError,
   SharedLoginUnavailableError,
   applySharedLoginFlag,
+  createSharedLoginAppHelper,
   createSharedLoginBridgeHost,
   createSharedLoginClient,
   createSharedLoginVault,
   getSharedLoginBackupUrl,
   isSharedLoginEnabled,
+  isSharedLoginRemoteSignerSession,
+  normalizeSharedLoginRemoteSignerSession,
   parseSharedLoginParam,
   readSharedLoginSelection,
   stripSharedLoginParamFromUrl,
   verifySharedLoginSignedEvent,
   writeSharedLoginSelection,
 } from './sharedLogin.ts';
+import * as nip44 from 'nostr-tools/nip44';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -562,4 +567,314 @@ test('vault key and NIP-44 conversation caches stay accurate across repeated cal
     () => vault.nip44DecryptForPubkey(bob.pubkey, alice.pubkey, 'x'.repeat(140)),
     (error) => error instanceof SharedLoginError && error.code === 'ACCOUNT_NOT_FOUND',
   );
+});
+
+test('bridge supports nsec import (nsec & hex), NIP-46 remote signer (stripping secret, signing & NIP-44), and non-clobbering upgrades', async (t) => {
+  const remoteSk = generateSecretKey();
+  const remotePk = getPublicKey(remoteSk).toLowerCase();
+  const peerSk = generateSecretKey();
+  const peerPk = getPublicKey(peerSk).toLowerCase();
+  const nsecSk = generateSecretKey();
+  const nsecPk = getPublicKey(nsecSk).toLowerCase();
+  const nsecHex = Buffer.from(nsecSk).toString('hex');
+  const nsecBech32 = nip19.nsecEncode(nsecSk);
+
+  let state = { identities: [], session: null };
+  let remoteSignCalls = 0;
+  const vault = createSharedLoginVault({
+    async readAll() { return structuredClone(state.identities); },
+    async writeAll(next) { state.identities = structuredClone(next); },
+    async readState() { return structuredClone(state); },
+    async writeState(next) { state = structuredClone(next); },
+  }, {
+    createRemoteSigner(session) {
+      assert.equal(session.pubkey, remotePk);
+      assert.equal(isSharedLoginRemoteSignerSession(session), true);
+      assert.equal(session.connection.includes('secret='), false);
+      return {
+        getPublicKey: () => remotePk,
+        signEvent: (draft) => {
+          remoteSignCalls += 1;
+          return finalizeEvent(draft, remoteSk);
+        },
+        nip44Encrypt: (recipient, text) => nip44.v2.encrypt(text, nip44.v2.utils.getConversationKey(remoteSk, recipient)),
+        nip44Decrypt: (sender, cipher) => nip44.v2.decrypt(cipher, nip44.v2.utils.getConversationKey(remoteSk, sender)),
+      };
+    },
+  });
+
+  const pair = createMockWindowPair({
+    appOrigin: 'https://social.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
+    vault,
+  });
+  t.after(() => pair.stopHost());
+
+  const client = createSharedLoginClient({
+    origin: 'https://login.iris.to',
+    win: pair.appWindow,
+    doc: pair.doc,
+    nip07: null,
+  });
+  t.after(() => client.destroy());
+
+  // 1. Import remote signer session even if connection still carries a single-use secret -> secret is stripped!
+  const rawRemoteSession = {
+    pubkey: remotePk,
+    connection: `bunker://${'1'.repeat(64)}?relay=wss%3A%2F%2Frelay.example&secret=one-time-secret`,
+    clientKey: '2'.repeat(64),
+  };
+  const normalizedRemote = normalizeSharedLoginRemoteSignerSession(rawRemoteSession);
+  assert.ok(normalizedRemote);
+  assert.equal(normalizedRemote.connection.includes('secret='), false);
+  const importedRemote = await client.importRemoteSignerSession(rawRemoteSession, { name: 'Remote Alice' });
+  assert.equal(importedRemote.pubkey, remotePk);
+  assert.equal(importedRemote.method, 'nip46');
+  assert.equal(importedRemote.name, 'Remote Alice');
+
+  // Verify stored session has secret stripped and bridge never leaks clientKey or nsec.
+  const storedRemote = state.identities.find((item) => item.pubkey === remotePk);
+  assert.equal(storedRemote?.method, 'nip46');
+  assert.equal(storedRemote?.remoteSigner?.connection.includes('secret='), false);
+  for (const posted of pair.postedToApp) {
+    assert.equal(JSON.stringify(posted.data).includes('one-time-secret'), false);
+    assert.equal(JSON.stringify(posted.data).includes('2'.repeat(64)), false);
+  }
+
+  // Remote signer signs events and handles NIP-44 transparently via bridge!
+  const remoteDraft = { kind: 1, content: 'signed via bunker', created_at: 1_700_000_100, tags: [] };
+  const signedRemote = await client.signEvent(remotePk, remoteDraft);
+  assert.equal(signedRemote.pubkey, remotePk);
+  assert.equal(verifyEvent(signedRemote), true);
+  assert.equal(remoteSignCalls, 1);
+
+  const remoteCipher = await client.nip44Encrypt(remotePk, peerPk, 'nip46 secret');
+  const peerDecrypted = nip44.v2.decrypt(remoteCipher, nip44.v2.utils.getConversationKey(peerSk, remotePk));
+  assert.equal(peerDecrypted, 'nip46 secret');
+  assert.equal(await client.nip44Decrypt(remotePk, peerPk, remoteCipher), 'nip46 secret');
+
+  // 2. Import nsec via 64-char hex, then verify registering extension or remote signer for SAME pubkey NEVER clobbers nsec!
+  const importedNsec = await client.importNsec(nsecHex, { name: 'Hex User' });
+  assert.equal(importedNsec.pubkey, nsecPk);
+  assert.equal(importedNsec.method, 'nsec');
+  const storedNsec = state.identities.find((item) => item.pubkey === nsecPk);
+  assert.equal(storedNsec?.nsec, nsecBech32);
+
+  const nonClobberedByRemote = await client.importRemoteSignerSession({
+    pubkey: nsecPk,
+    connection: `bunker://${'3'.repeat(64)}?relay=wss%3A%2F%2Frelay.example`,
+    clientKey: '4'.repeat(64),
+  });
+  assert.equal(nonClobberedByRemote.method, 'nsec');
+  assert.equal(state.identities.find((item) => item.pubkey === nsecPk)?.nsec, nsecBech32);
+
+  const nonClobberedByExt = await client.registerExtensionAccount(nsecPk);
+  assert.equal(nonClobberedByExt.method, 'nsec');
+  assert.equal(state.identities.find((item) => item.pubkey === nsecPk)?.nsec, nsecBech32);
+
+  // 3. Importing nsec for a pubkey that previously only had nip46 upgrades cleanly to nsec!
+  const upgraded = await client.importNsec(nip19.nsecEncode(remoteSk));
+  assert.equal(upgraded.pubkey, remotePk);
+  assert.equal(upgraded.method, 'nsec');
+  assert.equal(state.identities.find((item) => item.pubkey === remotePk)?.method, 'nsec');
+});
+
+test('NIP-07 extension accounts stay hidden from legacy clients, delegate signing/NIP-44 locally, and reject mismatched extension keys', async (t) => {
+  const extSk = generateSecretKey();
+  const extPk = getPublicKey(extSk).toLowerCase();
+  const otherSk = generateSecretKey();
+  const otherPk = getPublicKey(otherSk).toLowerCase();
+  let activeExtSk = extSk;
+  let extSignCalls = 0;
+
+  const mockExtension = {
+    async getPublicKey() {
+      return getPublicKey(activeExtSk).toLowerCase();
+    },
+    async signEvent(draft) {
+      extSignCalls += 1;
+      return finalizeEvent(draft, activeExtSk);
+    },
+    nip44: {
+      async encrypt(recipient, text) {
+        return nip44.v2.encrypt(text, nip44.v2.utils.getConversationKey(activeExtSk, recipient));
+      },
+      async decrypt(sender, cipher) {
+        return nip44.v2.decrypt(cipher, nip44.v2.utils.getConversationKey(activeExtSk, sender));
+      },
+    },
+  };
+
+  let state = { identities: [], session: null };
+  const vault = createSharedLoginVault({
+    async readAll() { return structuredClone(state.identities); },
+    async writeAll(next) { state.identities = structuredClone(next); },
+    async readState() { return structuredClone(state); },
+    async writeState(next) { state = structuredClone(next); },
+  });
+
+  const pair = createMockWindowPair({
+    appOrigin: 'https://social.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
+    vault,
+  });
+  t.after(() => pair.stopHost());
+
+  const clientWithExt = createSharedLoginClient({
+    origin: 'https://login.iris.to',
+    win: pair.appWindow,
+    doc: pair.doc,
+    nip07: mockExtension,
+  });
+  t.after(() => clientWithExt.destroy());
+
+  const extAccount = await clientWithExt.registerExtensionAccount({ pubkey: extPk, name: 'Alby User' });
+  assert.equal(extAccount.pubkey, extPk);
+  assert.equal(extAccount.method, 'extension');
+
+  // Legacy bridge request omitting includeExtension MUST NOT receive extension accounts.
+  const legacyResp = await pair.host.dispatch(
+    { protocol: SHARED_LOGIN_PROTOCOL, id: 'legacy-1', method: 'listAccounts' },
+    'https://social.iris.to',
+  );
+  assert.equal(legacyResp.ok, true);
+  assert.deepEqual(legacyResp.result.accounts, []);
+
+  // Client without local window.nostr filters out extension accounts so it never activates an unsignable account.
+  const clientNoExt = createSharedLoginClient({
+    origin: 'https://login.iris.to',
+    win: pair.appWindow,
+    doc: pair.doc,
+    nip07: null,
+  });
+  t.after(() => clientNoExt.destroy());
+  assert.deepEqual(await clientNoExt.listAccounts(), []);
+  assert.equal((await clientNoExt.getSession()).activeAccount, null);
+
+  // Fresh client (cold reload, method cache empty!) delegates signEvent & NIP-44 locally to window.nostr!
+  const coldClient = createSharedLoginClient({
+    origin: 'https://login.iris.to',
+    win: pair.appWindow,
+    doc: pair.doc,
+    nip07: mockExtension,
+  });
+  t.after(() => coldClient.destroy());
+
+  const draft = { kind: 1, content: 'hello via nip07', created_at: 1_700_000_200, tags: [] };
+  const signed = await coldClient.signEvent(extPk, draft);
+  assert.equal(signed.pubkey, extPk);
+  assert.equal(verifyEvent(signed), true);
+  assert.equal(extSignCalls, 1);
+
+  const cipher = await coldClient.nip44Encrypt(extPk, otherPk, 'ext dm');
+  assert.equal(await coldClient.nip44Decrypt(extPk, otherPk, cipher), 'ext dm');
+
+  // If user switches active account in their browser extension, signing fails closed with ACCOUNT_NOT_FOUND.
+  activeExtSk = otherSk;
+  await assert.rejects(
+    () => coldClient.signEvent(extPk, draft),
+    (error) => error instanceof SharedLoginError && error.code === 'ACCOUNT_NOT_FOUND',
+  );
+
+  // Bridge host itself refuses direct signing for extension accounts.
+  const directBridgeSign = await pair.host.dispatch(
+    { protocol: SHARED_LOGIN_PROTOCOL, id: 'ext-sign-1', method: 'signEvent', params: { pubkey: extPk, event: draft } },
+    'https://social.iris.to',
+  );
+  assert.equal(directBridgeSign.ok, false);
+  assert.equal(directBridgeSign.error.code, 'SIGNING_FAILED');
+});
+
+test('createSharedLoginAppHelper coordinates multi-account, per-app identity selection, global sign-out without key loss, and re-login', async (t) => {
+  let state = { identities: [], session: null };
+  const vault = createSharedLoginVault({
+    async readAll() { return structuredClone(state.identities); },
+    async writeAll(next) { state.identities = structuredClone(next); },
+    async readState() { return structuredClone(state); },
+    async writeState(next) { state = structuredClone(next); },
+  });
+
+  const socialPair = createMockWindowPair({
+    appOrigin: 'https://social.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
+    vault,
+  });
+  t.after(() => socialPair.stopHost());
+
+  const videoPair = createMockWindowPair({
+    appOrigin: 'https://video.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
+    vault,
+  });
+  t.after(() => videoPair.stopHost());
+
+  const socialStorage = createMemoryStorage();
+  const videoStorage = createMemoryStorage();
+
+  const socialApp = createSharedLoginAppHelper({
+    origin: 'https://login.iris.to',
+    storage: socialStorage,
+    defaultEnabled: true,
+    nip07: null,
+    createClient: (opts) => createSharedLoginClient({ ...opts, win: socialPair.appWindow, doc: socialPair.doc }),
+  });
+  t.after(() => socialApp.destroy());
+
+  const videoApp = createSharedLoginAppHelper({
+    origin: 'https://login.iris.to',
+    storage: videoStorage,
+    defaultEnabled: true,
+    nip07: null,
+    createClient: (opts) => createSharedLoginClient({ ...opts, win: videoPair.appWindow, doc: videoPair.doc }),
+  });
+  t.after(() => videoApp.destroy());
+
+  // 1. User creates Alice on Social -> Video (fresh) automatically activates Alice.
+  const alice = await socialApp.createAccount({ name: 'Alice' });
+  assert.ok(alice);
+  const videoBoot1 = await videoApp.resolveStartupSession({ currentAccountKind: 'none' });
+  assert.equal(videoBoot1.action, 'activate');
+  assert.equal(videoBoot1.account.pubkey, alice.pubkey);
+
+  // 2. User imports Bob on Video -> Video switches to Bob, while Social keeps its per-app choice (Alice) AND sees both accounts!
+  const bobSk = generateSecretKey();
+  const bob = await videoApp.importNsec(nip19.nsecEncode(bobSk), { name: 'Bob' });
+  assert.ok(bob);
+
+  const socialBoot2 = await socialApp.resolveStartupSession({ currentAccountKind: 'shared', currentPubkey: alice.pubkey });
+  assert.equal(socialBoot2.action, 'keep');
+  assert.equal(socialBoot2.accounts.length, 2);
+  assert.equal(socialApp.readSelection()?.kind, 'shared');
+  assert.equal(socialApp.readSelection()?.pubkey, alice.pubkey);
+
+  // 3. User switches Social explicitly to Bob (per-app) -> Social remembers Bob while Video stays on Bob.
+  await socialApp.selectSharedAccount(bob.pubkey, { name: 'Bob' });
+  await videoApp.selectSharedAccount(alice.pubkey, { name: 'Alice' });
+  assert.equal(socialApp.readSelection()?.pubkey, bob.pubkey);
+  assert.equal(videoApp.readSelection()?.pubkey, alice.pubkey);
+
+  // 4. User signs out on Social -> global sign-out propagates to Video WITHOUT deleting stored nsecs in login.iris.to!
+  await socialApp.signOut();
+  assert.deepEqual(socialApp.readSelection(), { kind: 'signed_out' });
+  assert.equal(state.identities.length, 2); // Keys preserved in vault!
+
+  const videoBootAfterSignOut = await videoApp.resolveStartupSession({
+    currentAccountKind: 'shared',
+    currentPubkey: alice.pubkey,
+  });
+  assert.equal(videoBootAfterSignOut.action, 'sign_out');
+  assert.equal(videoBootAfterSignOut.reason, 'global_signed_out');
+  assert.deepEqual(videoApp.readSelection(), { kind: 'signed_out' });
+
+  // 5. User signs back in on Social (creates Carol) -> Video automatically activates Carol on next load!
+  const carol = await socialApp.createAccount({ name: 'Carol' });
+  assert.ok(carol);
+  const videoBootAfterRelogin = await videoApp.resolveStartupSession({ currentAccountKind: 'none' });
+  assert.equal(videoBootAfterRelogin.action, 'activate');
+  assert.equal(videoBootAfterRelogin.account.pubkey, carol.pubkey);
+  assert.equal(SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, 'sign_event,nip44_encrypt,nip44_decrypt');
 });

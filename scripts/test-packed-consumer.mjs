@@ -82,7 +82,10 @@ import {
     tokenizeNostrContent,
 } from "@iris/nostr-content";
 import {
+    createSharedLoginAppHelper,
+    normalizeSharedLoginRemoteSignerSession,
     parseSharedLoginParam,
+    SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
     stripSharedLoginParamFromUrl,
 } from "@iris/identity/sharedLogin";
 import {
@@ -119,6 +122,17 @@ if (parseSharedLoginParam("https://social.iris.to/?irisLogin=1") !== true) {
 if (stripSharedLoginParamFromUrl("https://video.iris.to/?a=1&irisLogin=1#/users") !== "/?a=1#/users") {
     throw new Error("identity sharedLogin strip mismatch");
 }
+if (typeof createSharedLoginAppHelper !== "function" || !SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS.includes("nip44_decrypt")) {
+    throw new Error("identity sharedLogin helper exports missing");
+}
+const sanitizedRemote = normalizeSharedLoginRemoteSignerSession({
+    pubkey: "a".repeat(64),
+    connection: "bunker://" + "b".repeat(64) + "?relay=wss%3A%2F%2Frelay.example&secret=dropme",
+    clientKey: "c".repeat(64),
+});
+if (!sanitizedRemote || sanitizedRemote.connection.includes("secret=")) {
+    throw new Error("identity sharedLogin remote signer normalization mismatch");
+}
 const sampleHex = "a".repeat(64);
 const sampleNpub = encodeNpub(sampleHex);
 if (parseNostrProfileInput("@" + sampleNpub)?.pubkey !== sampleHex) {
@@ -146,7 +160,7 @@ writeFileSync(
     join(fixtureDir, "verify-runtime.mjs"),
     `import { createContactMemoryStore } from "@iris/svelte-ui/contactMemoryStore";
 import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
-import { parseSharedLoginParam } from "@iris/identity/sharedLogin";
+import { createSharedLoginAppHelper, parseSharedLoginParam } from "@iris/identity/sharedLogin";
 import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
 import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
 import { resolveCloudflareEnvironment } from "@iris/release-tools/cloudflare";
@@ -180,7 +194,7 @@ if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "fun
     || typeof verifyDependencyLock !== "function") {
     throw new Error("release-tools runtime mismatch");
 }
-if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false) {
+if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false || typeof createSharedLoginAppHelper !== "function") {
     throw new Error("identity sharedLogin runtime mismatch");
 }
 const runtimeNpub = encodeNpub("b".repeat(64));

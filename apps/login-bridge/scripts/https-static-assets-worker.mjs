@@ -61,7 +61,7 @@ function buildCsp(frameAncestors) {
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
-    "connect-src 'none'",
+    "connect-src wss:",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",

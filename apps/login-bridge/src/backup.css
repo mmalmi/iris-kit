@@ -92,6 +92,49 @@ h2 {
   gap: 0.85rem;
 }
 
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.panel-head h2 {
+  margin: 0;
+}
+
+.identity-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface);
+}
+
+.pill-active {
+  border-color: transparent;
+  background: rgba(124, 58, 237, 0.22);
+  color: #c4b5fd;
+}
+
+@media (prefers-color-scheme: light) {
+  .pill-active {
+    color: #5b21b6;
+  }
+}
+
 .identity-list {
   display: grid;
   gap: 0.85rem;

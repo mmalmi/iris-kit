@@ -37,6 +37,8 @@ export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
 export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';
 export const IRIS_LOGIN_ENABLED_STORAGE_KEY = 'iris:shared-login:enabled';
 export const IRIS_LOGIN_SELECTION_STORAGE_KEY = 'iris:shared-login:selection';
+export const IRIS_LOGIN_SELECTION_UPDATED_AT_STORAGE_KEY = 'iris:shared-login:selection-updated-at';
+export const SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS = 'sign_event,nip44_encrypt,nip44_decrypt';
 export const SHARED_LOGIN_SOCIAL_GRAPH_NAMESPACE = 'social-graph' as const;
 export const MAX_SHARED_LOGIN_BLOCK_BYTES = 4 * 1024 * 1024;
 export const MAX_SHARED_LOGIN_REF_BYTES = 128 * 1024 * 1024;
@@ -49,14 +51,56 @@ const MAX_BLOB_SOURCE_LENGTH = 128;
 const MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH = 256 * 1024;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3_500;
 const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
+const DEFAULT_REMOTE_SIGNER_REQUEST_TIMEOUT_MS = 95_000;
+const DEFAULT_SIGN_OUT_TIMEOUT_MS = 2_500;
+const DEFAULT_EXTENSION_WAIT_MS = 400;
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const MAX_SIGNUP_REQUEST_ID_LENGTH = 128;
+
+export type SharedLoginAccountMethod = 'nsec' | 'nip46' | 'extension';
+
+export interface SharedLoginRemoteSignerSession {
+  pubkey: string;
+  connection: string;
+  clientKey: string;
+}
 
 export interface SharedLoginAccount {
   pubkey: string;
   npub: string;
+  method?: SharedLoginAccountMethod;
   name?: string;
   createdAt: number;
+}
+
+export interface SharedLoginSessionState {
+  status: 'active' | 'signed_out';
+  activePubkey?: string;
+  updatedAt: number;
+  updatedByOrigin?: string;
+}
+
+export interface SharedLoginSession {
+  status: 'active' | 'signed_out';
+  activeAccount: SharedLoginAccount | null;
+  accounts: SharedLoginAccount[];
+  updatedAt: number;
+}
+
+export interface LocalNip07Extension {
+  getPublicKey(): Promise<string>;
+  signEvent(draft: EventTemplate): Promise<Event>;
+  nip44?: {
+    encrypt(recipientPubkey: string, plaintext: string): Promise<string>;
+    decrypt(senderPubkey: string, ciphertext: string): Promise<string>;
+  };
+}
+
+export interface SharedLoginRemoteSigner {
+  getPublicKey(): string | Promise<string>;
+  signEvent(draft: EventTemplate): Event | Promise<Event>;
+  nip44Encrypt?(recipientPubkey: string, plaintext: string): string | Promise<string>;
+  nip44Decrypt?(senderPubkey: string, ciphertext: string): string | Promise<string>;
 }
 
 export type SharedLoginSelection =
@@ -125,6 +169,123 @@ export function normalizeSharedLoginName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function normalizeSharedLoginMethod(value: unknown): SharedLoginAccountMethod {
+  if (value === 'nip46' || value === 'extension') return value;
+  return 'nsec';
+}
+
+function parseSharedLoginBunkerConnection(value: string): { pubkey: string; relays: string[]; secret: string | null } | null {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (
+    url.protocol !== 'bunker:'
+    || !HEX_PUBKEY_PATTERN.test(hostname)
+    || (url.pathname && url.pathname !== '/')
+    || url.username
+    || url.password
+    || url.port
+    || url.hash
+  ) {
+    return null;
+  }
+  const rawRelays = url.searchParams.getAll('relay');
+  const relays: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawRelays) {
+    let relayUrl: URL;
+    try {
+      relayUrl = new URL(entry);
+    } catch {
+      return null;
+    }
+    if (!['wss:', 'ws:'].includes(relayUrl.protocol) || relayUrl.username || relayUrl.password || relayUrl.hash) {
+      return null;
+    }
+    const canonical = relayUrl.toString();
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      relays.push(canonical);
+    }
+  }
+  if (relays.length === 0 || relays.length > 8) return null;
+  return {
+    pubkey: hostname,
+    relays,
+    secret: url.searchParams.get('secret'),
+  };
+}
+
+function formatSecretFreeBunkerUrl(pubkey: string, relays: readonly string[]): string {
+  const url = new URL(`bunker://${pubkey}`);
+  for (const relay of relays) {
+    url.searchParams.append('relay', relay);
+  }
+  return url.toString();
+}
+
+export function normalizeSharedLoginRemoteSignerSession(value: unknown): SharedLoginRemoteSignerSession | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  const pubkey = normalizeSharedLoginPubkey(candidate.pubkey);
+  const clientKey = normalizeSharedLoginPubkey(candidate.clientKey);
+  if (!pubkey || !clientKey || typeof candidate.connection !== 'string') return null;
+  const parsed = parseSharedLoginBunkerConnection(candidate.connection);
+  if (!parsed) return null;
+  return {
+    pubkey,
+    connection: formatSecretFreeBunkerUrl(parsed.pubkey, parsed.relays),
+    clientKey,
+  };
+}
+
+export function isSharedLoginRemoteSignerSession(value: unknown): value is SharedLoginRemoteSignerSession {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.pubkey !== 'string'
+    || typeof candidate.clientKey !== 'string'
+    || typeof candidate.connection !== 'string'
+    || !HEX_PUBKEY_PATTERN.test(candidate.pubkey)
+    || !HEX_PUBKEY_PATTERN.test(candidate.clientKey)
+  ) {
+    return false;
+  }
+  const parsed = parseSharedLoginBunkerConnection(candidate.connection);
+  return Boolean(parsed && parsed.secret === null);
+}
+
+function decodeSharedLoginSecretKey(rawSecret: string): Uint8Array | null {
+  const trimmed = rawSecret.trim();
+  if (!trimmed) return null;
+  if (HEX_PUBKEY_PATTERN.test(trimmed.toLowerCase())) {
+    const hex = trimmed.toLowerCase();
+    const bytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i += 1) {
+      bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    try {
+      // Validate scalar is in secp256k1 range.
+      getPublicKey(bytes);
+      return bytes;
+    } catch {
+      bytes.fill(0);
+      return null;
+    }
+  }
+  try {
+    const decoded = nip19.decode(trimmed);
+    if (decoded.type !== 'nsec') return null;
+    return new Uint8Array(decoded.data as Uint8Array);
+  } catch {
+    return null;
+  }
 }
 
 function normalizeSignupRequestId(value: unknown): string | undefined {
@@ -385,18 +546,41 @@ export function readSharedLoginSelection(
   }
 }
 
+export function readSharedLoginSelectionUpdatedAt(
+  storage: SharedLoginStorage | null = defaultStorage(),
+): number {
+  try {
+    const raw = storage?.getItem(IRIS_LOGIN_SELECTION_UPDATED_AT_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function writeSharedLoginSelection(
   selection: SharedLoginSelection | null,
   storage: SharedLoginStorage | null = defaultStorage(),
+  options: { updatedAt?: number; preserveTimestamp?: boolean } = {},
 ): void {
   try {
     if (!storage) return;
     if (!selection) {
       storage.removeItem(IRIS_LOGIN_SELECTION_STORAGE_KEY);
+      storage.removeItem(IRIS_LOGIN_SELECTION_UPDATED_AT_STORAGE_KEY);
       return;
     }
+    const stamp = () => {
+      if (options.preserveTimestamp) return;
+      const ts = typeof options.updatedAt === 'number' && Number.isFinite(options.updatedAt) && options.updatedAt >= 0
+        ? options.updatedAt
+        : Date.now();
+      storage.setItem(IRIS_LOGIN_SELECTION_UPDATED_AT_STORAGE_KEY, String(ts));
+    };
     if (selection.kind === 'signed_out') {
       storage.setItem(IRIS_LOGIN_SELECTION_STORAGE_KEY, JSON.stringify({ kind: 'signed_out' }));
+      stamp();
       return;
     }
     const pubkey = normalizeSharedLoginPubkey(selection.pubkey);
@@ -405,6 +589,7 @@ export function writeSharedLoginSelection(
       ? { kind: 'shared', pubkey, ...(normalizeSharedLoginName(selection.name) ? { name: normalizeSharedLoginName(selection.name) } : {}) }
       : { kind: 'local', pubkey };
     storage.setItem(IRIS_LOGIN_SELECTION_STORAGE_KEY, JSON.stringify(payload));
+    stamp();
   } catch {
     // Selection persistence is best-effort if storage is denied.
   }
@@ -538,7 +723,39 @@ function parseSharedLoginAccount(value: unknown): SharedLoginAccount | null {
     ? candidate.createdAt
     : Date.now();
   const name = normalizeSharedLoginName(candidate.name);
-  return name ? { pubkey, npub, name, createdAt } : { pubkey, npub, createdAt };
+  const method = candidate.method === 'nip46' || candidate.method === 'extension' || candidate.method === 'nsec'
+    ? candidate.method
+    : undefined;
+  return {
+    pubkey,
+    npub,
+    ...(method ? { method } : {}),
+    ...(name ? { name } : {}),
+    createdAt,
+  };
+}
+
+function parseSharedLoginSession(value: unknown): SharedLoginSession | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  const rawAccounts = Array.isArray(candidate.accounts) ? candidate.accounts : [];
+  const accounts = rawAccounts
+    .map((entry) => parseSharedLoginAccount(entry))
+    .filter((entry): entry is SharedLoginAccount => Boolean(entry));
+  const status = candidate.status === 'signed_out' ? 'signed_out' : 'active';
+  const rawActive = candidate.activeAccount ? parseSharedLoginAccount(candidate.activeAccount) : null;
+  const activeAccount = status === 'active'
+    ? (rawActive ? accounts.find((item) => item.pubkey === rawActive.pubkey) ?? rawActive : null)
+    : null;
+  const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) && candidate.updatedAt >= 0
+    ? candidate.updatedAt
+    : 0;
+  return {
+    status: activeAccount ? 'active' : 'signed_out',
+    activeAccount,
+    accounts,
+    updatedAt,
+  };
 }
 
 export interface SharedLoginRefRecord {
@@ -707,7 +924,13 @@ function parseSharedLoginRefRecord(raw: unknown): SharedLoginRefRecord | null {
 export type SharedLoginBridgeMethod =
   | 'ping'
   | 'listAccounts'
+  | 'getSession'
   | 'createAccount'
+  | 'importNsec'
+  | 'importRemoteSigner'
+  | 'registerExtensionAccount'
+  | 'setActiveAccount'
+  | 'signOut'
   | 'updateAccountMetadata'
   | 'getPublicKey'
   | 'signEvent'
@@ -746,6 +969,9 @@ export interface SharedLoginClientOptions {
   bridgePath?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
+  remoteSignerTimeoutMs?: number;
+  extensionWaitMs?: number;
+  nip07?: LocalNip07Extension | (() => LocalNip07Extension | null | undefined) | null;
   win?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
   doc?: Pick<Document, 'createElement' | 'body' | 'documentElement'>;
 }
@@ -753,13 +979,57 @@ export interface SharedLoginClientOptions {
 export interface SharedLoginClient {
   readonly origin: string;
   ping(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<boolean>;
-  listAccounts(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<SharedLoginAccount[]>;
+  listAccounts(options?: {
+    includeExtension?: boolean;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<SharedLoginAccount[]>;
+  getSession(options?: {
+    includeExtension?: boolean;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<SharedLoginSession>;
   createAccount(options?: {
     name?: string;
     signupRequestId?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
   }): Promise<SharedLoginAccount>;
+  importNsec(
+    nsec: string,
+    options?: {
+      name?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginAccount>;
+  importRemoteSignerSession(
+    session: SharedLoginRemoteSignerSession,
+    options?: {
+      name?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginAccount>;
+  registerExtensionAccount(
+    input: string | { pubkey: string; name?: string },
+    options?: {
+      name?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginAccount>;
+  setActiveAccount(
+    pubkey: string,
+    options?: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginSession>;
+  signOut(options?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<SharedLoginSession>;
   updateAccountMetadata(
     pubkey: string,
     metadata: { name?: string },
@@ -825,12 +1095,64 @@ function nextRequestId(): string {
   return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function resolveGlobalNip07(): LocalNip07Extension | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const candidate = (window as unknown as { nostr?: unknown }).nostr as Partial<LocalNip07Extension> | undefined;
+    if (candidate && typeof candidate.getPublicKey === 'function' && typeof candidate.signEvent === 'function') {
+      return candidate as LocalNip07Extension;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function createSharedLoginClient(options: SharedLoginClientOptions = {}): SharedLoginClient {
   const origin = normalizeOrigin(options.origin ?? DEFAULT_SHARED_LOGIN_ORIGIN);
   const bridgePath = options.bridgePath ?? DEFAULT_SHARED_LOGIN_BRIDGE_PATH;
   const bridgeUrl = new URL(bridgePath, origin).toString();
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const remoteSignerTimeoutMs = options.remoteSignerTimeoutMs ?? DEFAULT_REMOTE_SIGNER_REQUEST_TIMEOUT_MS;
+  const extensionWaitMs = options.extensionWaitMs ?? DEFAULT_EXTENSION_WAIT_MS;
+  const accountMethods = new Map<string, SharedLoginAccountMethod>();
+  let methodLookupPromise: Promise<void> | null = null;
+
+  function resolveNip07(): LocalNip07Extension | null {
+    if (options.nip07 === null) return null;
+    if (typeof options.nip07 === 'function') {
+      const candidate = options.nip07();
+      return candidate && typeof candidate.getPublicKey === 'function' && typeof candidate.signEvent === 'function'
+        ? candidate
+        : null;
+    }
+    if (options.nip07) return options.nip07;
+    return resolveGlobalNip07();
+  }
+
+  async function waitForLocalNip07(signal?: AbortSignal): Promise<LocalNip07Extension | null> {
+    const immediate = resolveNip07();
+    if (immediate || options.nip07 === null || extensionWaitMs <= 0) return immediate;
+    const deadline = Date.now() + extensionWaitMs;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) return null;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const found = resolveNip07();
+      if (found) return found;
+    }
+    return resolveNip07();
+  }
+
+  function cacheAccountMethod(account: SharedLoginAccount): void {
+    accountMethods.set(account.pubkey, normalizeSharedLoginMethod(account.method));
+  }
+
+  function cacheAccountList(accounts: readonly SharedLoginAccount[]): void {
+    for (const account of accounts) {
+      cacheAccountMethod(account);
+    }
+  }
 
   let iframe: HTMLIFrameElement | null = null;
   let frameWindow: Window | null = null;
@@ -1112,6 +1434,80 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
     return sendRaw(method, params, timeoutMs, optionsArg.signal, optionsArg.transfer);
   }
 
+  async function resolveKnownMethod(
+    normalizedPubkey: string,
+    optionsArg: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<SharedLoginAccountMethod> {
+    const cached = accountMethods.get(normalizedPubkey);
+    if (cached) return cached;
+    if (!methodLookupPromise) {
+      methodLookupPromise = request(
+        'listAccounts',
+        { includeExtension: options.nip07 !== null },
+        { signal: optionsArg.signal, timeoutMs: Math.min(optionsArg.timeoutMs ?? requestTimeoutMs, requestTimeoutMs) },
+      )
+        .then((result) => {
+          if (Array.isArray(result.accounts)) {
+            const parsed = result.accounts
+              .map((entry) => parseSharedLoginAccount(entry))
+              .filter((entry): entry is SharedLoginAccount => Boolean(entry));
+            cacheAccountList(parsed);
+          }
+        })
+        .catch(() => {
+          // Fall back to direct bridge call below so caller receives the exact bridge error.
+        })
+        .finally(() => {
+          methodLookupPromise = null;
+        });
+    }
+    await methodLookupPromise;
+    return accountMethods.get(normalizedPubkey) ?? 'nsec';
+  }
+
+  async function requireMatchingLocalNip07(
+    normalizedExpected: string,
+    signal?: AbortSignal,
+  ): Promise<LocalNip07Extension> {
+    const extension = await waitForLocalNip07(signal);
+    if (!extension) {
+      throw new SharedLoginError('SIGNING_FAILED', 'Browser extension (window.nostr) is not available.');
+    }
+    let rawPubkey: string;
+    try {
+      rawPubkey = await extension.getPublicKey();
+    } catch {
+      throw new SharedLoginError('SIGNING_FAILED', 'Browser extension rejected public key request.');
+    }
+    const actualPubkey = normalizeSharedLoginPubkey(rawPubkey);
+    if (!actualPubkey || actualPubkey !== normalizedExpected) {
+      throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Browser extension is switched to a different Nostr account.');
+    }
+    return extension;
+  }
+
+  async function filterExtensionAccountsForLocalBrowser(
+    accounts: SharedLoginAccount[],
+    explicitIncludeExtension: boolean | undefined,
+    signal?: AbortSignal,
+  ): Promise<{ accounts: SharedLoginAccount[]; hasLocalExtension: boolean }> {
+    const hasExtensionAccount = accounts.some((account) => account.method === 'extension');
+    if (!hasExtensionAccount) {
+      return { accounts, hasLocalExtension: Boolean(resolveNip07()) };
+    }
+    if (explicitIncludeExtension === true) {
+      return { accounts, hasLocalExtension: Boolean(resolveNip07()) };
+    }
+    const extension = await waitForLocalNip07(signal);
+    if (extension) {
+      return { accounts, hasLocalExtension: true };
+    }
+    return {
+      accounts: accounts.filter((account) => account.method !== 'extension'),
+      hasLocalExtension: false,
+    };
+  }
+
   const client: SharedLoginClient = {
     origin,
 
@@ -1126,14 +1522,57 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
     },
 
     async listAccounts(optionsArg = {}): Promise<SharedLoginAccount[]> {
-      const result = await request('listAccounts', undefined, optionsArg);
+      const requestIncludeExtension = optionsArg.includeExtension ?? (options.nip07 !== null);
+      const result = await request(
+        'listAccounts',
+        requestIncludeExtension ? { includeExtension: true } : undefined,
+        optionsArg,
+      );
       const raw = result.accounts;
       if (!Array.isArray(raw)) {
         throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid account list.');
       }
-      return raw
+      const parsed = raw
         .map((entry) => parseSharedLoginAccount(entry))
         .filter((entry): entry is SharedLoginAccount => Boolean(entry));
+      cacheAccountList(parsed);
+      const filtered = await filterExtensionAccountsForLocalBrowser(
+        parsed,
+        optionsArg.includeExtension,
+        optionsArg.signal,
+      );
+      return filtered.accounts;
+    },
+
+    async getSession(optionsArg = {}): Promise<SharedLoginSession> {
+      const requestIncludeExtension = optionsArg.includeExtension ?? (options.nip07 !== null);
+      const result = await request(
+        'getSession',
+        requestIncludeExtension ? { includeExtension: true } : undefined,
+        optionsArg,
+      );
+      const session = parseSharedLoginSession(result.session);
+      if (!session) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid session.');
+      }
+      cacheAccountList(session.accounts);
+      const filtered = await filterExtensionAccountsForLocalBrowser(
+        session.accounts,
+        optionsArg.includeExtension,
+        optionsArg.signal,
+      );
+      const activeAccount = session.status === 'active' && session.activeAccount
+        ? filtered.accounts.find((entry) => entry.pubkey === session.activeAccount!.pubkey)
+          ?? (session.activeAccount.method === 'extension' && !filtered.hasLocalExtension
+            ? null
+            : session.activeAccount)
+        : null;
+      return {
+        status: session.status === 'signed_out' || !activeAccount ? 'signed_out' : 'active',
+        activeAccount,
+        accounts: filtered.accounts,
+        updatedAt: session.updatedAt,
+      };
     },
 
     async createAccount(optionsArg = {}): Promise<SharedLoginAccount> {
@@ -1151,7 +1590,107 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       if (!account) {
         throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid created account.');
       }
+      cacheAccountMethod(account);
       return account;
+    },
+
+    async importNsec(rawSecret, optionsArg = {}): Promise<SharedLoginAccount> {
+      if (typeof rawSecret !== 'string' || !rawSecret.trim()) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Enter a valid secret key.');
+      }
+      const name = normalizeSharedLoginName(optionsArg.name);
+      const result = await request(
+        'importNsec',
+        {
+          nsec: rawSecret.trim(),
+          ...(name ? { name } : {}),
+        },
+        optionsArg,
+      );
+      const account = parseSharedLoginAccount(result.account);
+      if (!account) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid imported account.');
+      }
+      cacheAccountMethod(account);
+      return account;
+    },
+
+    async importRemoteSignerSession(sessionInput, optionsArg = {}): Promise<SharedLoginAccount> {
+      const normalizedSession = normalizeSharedLoginRemoteSignerSession(sessionInput);
+      if (!normalizedSession) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid remote signer session.');
+      }
+      const name = normalizeSharedLoginName(optionsArg.name);
+      const result = await request(
+        'importRemoteSigner',
+        {
+          session: normalizedSession,
+          ...(name ? { name } : {}),
+        },
+        optionsArg,
+      );
+      const account = parseSharedLoginAccount(result.account);
+      if (!account || account.pubkey !== normalizedSession.pubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid remote signer account.');
+      }
+      cacheAccountMethod(account);
+      return account;
+    },
+
+    async registerExtensionAccount(input, optionsArg = {}): Promise<SharedLoginAccount> {
+      const rawPubkey = typeof input === 'string' ? input : input?.pubkey;
+      const rawName = optionsArg.name ?? (typeof input === 'object' && input ? input.name : undefined);
+      const normalizedPubkey = normalizeSharedLoginPubkey(rawPubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Extension pubkey must be 64-char hex.');
+      }
+      const name = normalizeSharedLoginName(rawName);
+      const result = await request(
+        'registerExtensionAccount',
+        {
+          pubkey: normalizedPubkey,
+          ...(name ? { name } : {}),
+        },
+        optionsArg,
+      );
+      const account = parseSharedLoginAccount(result.account);
+      if (!account || account.pubkey !== normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid extension account.');
+      }
+      cacheAccountMethod(account);
+      return account;
+    },
+
+    async setActiveAccount(pubkey, optionsArg = {}): Promise<SharedLoginSession> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Account pubkey must be 64-char hex.');
+      }
+      const result = await request(
+        'setActiveAccount',
+        { pubkey: normalizedPubkey, includeExtension: options.nip07 !== null },
+        optionsArg,
+      );
+      const session = parseSharedLoginSession(result.session);
+      if (!session) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid session.');
+      }
+      cacheAccountList(session.accounts);
+      return session;
+    },
+
+    async signOut(optionsArg = {}): Promise<SharedLoginSession> {
+      const result = await request(
+        'signOut',
+        { includeExtension: options.nip07 !== null },
+        optionsArg,
+      );
+      const session = parseSharedLoginSession(result.session);
+      if (!session) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid session.');
+      }
+      cacheAccountList(session.accounts);
+      return session;
     },
 
     async updateAccountMetadata(pubkey, metadata, optionsArg = {}): Promise<SharedLoginAccount> {
@@ -1169,6 +1708,7 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       if (!account || account.pubkey !== normalizedPubkey) {
         throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid updated account.');
       }
+      cacheAccountMethod(account);
       return account;
     },
 
@@ -1176,6 +1716,11 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       const normalizedExpected = normalizeSharedLoginPubkey(expectedPubkey);
       if (!normalizedExpected) {
         throw new SharedLoginError('INVALID_REQUEST', 'Selected pubkey must be 64-char hex.');
+      }
+      const method = await resolveKnownMethod(normalizedExpected, optionsArg);
+      if (method === 'extension') {
+        await requireMatchingLocalNip07(normalizedExpected, optionsArg.signal);
+        return normalizedExpected;
       }
       const result = await request('getPublicKey', { pubkey: normalizedExpected }, optionsArg);
       const returned = normalizeSharedLoginPubkey(result.pubkey);
@@ -1191,10 +1736,25 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
         throw new SharedLoginError('INVALID_REQUEST', 'Selected pubkey must be 64-char hex.');
       }
       const sanitizedDraft = sanitizeSharedLoginEventDraft(draft, normalizedExpected);
+      const method = await resolveKnownMethod(normalizedExpected, optionsArg);
+      if (method === 'extension') {
+        const extension = await requireMatchingLocalNip07(normalizedExpected, optionsArg.signal);
+        let signed: Event;
+        try {
+          signed = await extension.signEvent(sanitizedDraft);
+        } catch (error) {
+          throw new SharedLoginError(
+            'SIGNING_FAILED',
+            error instanceof Error && error.message ? error.message : 'Browser extension rejected signing request.',
+          );
+        }
+        return verifySharedLoginSignedEvent(signed, normalizedExpected, sanitizedDraft);
+      }
+      const timeoutMs = optionsArg.timeoutMs ?? (method === 'nip46' ? remoteSignerTimeoutMs : requestTimeoutMs);
       const result = await request(
         'signEvent',
         { pubkey: normalizedExpected, event: sanitizedDraft },
-        optionsArg,
+        { ...optionsArg, timeoutMs },
       );
       return verifySharedLoginSignedEvent(result.event, normalizedExpected, sanitizedDraft);
     },
@@ -1208,10 +1768,31 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       if (typeof plaintext !== 'string' || plaintext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
         throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 plaintext.');
       }
+      const method = await resolveKnownMethod(normalizedExpected, optionsArg);
+      if (method === 'extension') {
+        const extension = await requireMatchingLocalNip07(normalizedExpected, optionsArg.signal);
+        if (!extension.nip44 || typeof extension.nip44.encrypt !== 'function') {
+          throw new SharedLoginError('SIGNING_FAILED', 'Browser extension does not support NIP-44 encryption.');
+        }
+        let ciphertext: string;
+        try {
+          ciphertext = await extension.nip44.encrypt(normalizedRecipient, plaintext);
+        } catch (error) {
+          throw new SharedLoginError(
+            'SIGNING_FAILED',
+            error instanceof Error && error.message ? error.message : 'Browser extension NIP-44 encryption failed.',
+          );
+        }
+        if (typeof ciphertext !== 'string' || !ciphertext) {
+          throw new SharedLoginError('SIGNING_FAILED', 'Browser extension returned invalid NIP-44 ciphertext.');
+        }
+        return ciphertext;
+      }
+      const timeoutMs = optionsArg.timeoutMs ?? (method === 'nip46' ? remoteSignerTimeoutMs : requestTimeoutMs);
       const result = await request(
         'nip44Encrypt',
         { pubkey: normalizedExpected, recipientPubkey: normalizedRecipient, plaintext },
-        optionsArg,
+        { ...optionsArg, timeoutMs },
       );
       if (typeof result.ciphertext !== 'string' || !result.ciphertext) {
         throw new SharedLoginError('SIGNING_FAILED', 'Shared login returned invalid NIP-44 ciphertext.');
@@ -1228,10 +1809,31 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       if (typeof ciphertext !== 'string' || !ciphertext || ciphertext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
         throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 ciphertext.');
       }
+      const method = await resolveKnownMethod(normalizedExpected, optionsArg);
+      if (method === 'extension') {
+        const extension = await requireMatchingLocalNip07(normalizedExpected, optionsArg.signal);
+        if (!extension.nip44 || typeof extension.nip44.decrypt !== 'function') {
+          throw new SharedLoginError('SIGNING_FAILED', 'Browser extension does not support NIP-44 decryption.');
+        }
+        let plaintext: string;
+        try {
+          plaintext = await extension.nip44.decrypt(normalizedSender, ciphertext);
+        } catch (error) {
+          throw new SharedLoginError(
+            'SIGNING_FAILED',
+            error instanceof Error && error.message ? error.message : 'Browser extension NIP-44 decryption failed.',
+          );
+        }
+        if (typeof plaintext !== 'string') {
+          throw new SharedLoginError('SIGNING_FAILED', 'Browser extension returned invalid NIP-44 plaintext.');
+        }
+        return plaintext;
+      }
+      const timeoutMs = optionsArg.timeoutMs ?? (method === 'nip46' ? remoteSignerTimeoutMs : requestTimeoutMs);
       const result = await request(
         'nip44Decrypt',
         { pubkey: normalizedExpected, senderPubkey: normalizedSender, ciphertext },
-        optionsArg,
+        { ...optionsArg, timeoutMs },
       );
       if (typeof result.plaintext !== 'string') {
         throw new SharedLoginError('SIGNING_FAILED', 'Shared login returned invalid NIP-44 plaintext.');
@@ -1475,13 +2077,541 @@ export function createSharedLoginPostMessageStore(
   };
 }
 
+export interface SharedLoginAppHelperOptions {
+  origin?: string | null;
+  storage?: SharedLoginStorage | null;
+  allowedOrigins?: readonly string[];
+  defaultEnabled?: boolean;
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  remoteSignerTimeoutMs?: number;
+  extensionWaitMs?: number;
+  nip07?: LocalNip07Extension | (() => LocalNip07Extension | null | undefined) | null;
+  createClient?: (options: SharedLoginClientOptions) => SharedLoginClient;
+}
+
+export type SharedLoginStartupResolution =
+  | {
+      action: 'activate';
+      account: SharedLoginAccount;
+      accounts: SharedLoginAccount[];
+      session: SharedLoginSession;
+      reason: 'selection' | 'global_active' | 'fallback';
+    }
+  | {
+      action: 'sign_out';
+      accounts: SharedLoginAccount[];
+      session: SharedLoginSession;
+      reason: 'global_signed_out' | 'account_removed';
+    }
+  | {
+      action: 'keep';
+      accounts: SharedLoginAccount[];
+      session?: SharedLoginSession;
+      unavailable?: boolean;
+    };
+
+export interface SharedLoginAppHelper {
+  getOrigin(): string;
+  hasConfiguredOrigin(): boolean;
+  isEnabled(storage?: SharedLoginStorage | null): boolean;
+  initFlag(options?: Omit<ApplySharedLoginFlagOptions, 'defaultEnabled'>): boolean;
+  getClient(): SharedLoginClient;
+  destroy(): void;
+  resetForTests(): void;
+  bumpUserEpoch(): number;
+  getUserEpoch(): number;
+  getBackupUrl(npub?: string | null): string;
+  readSelection(storage?: SharedLoginStorage | null): SharedLoginSelection | null;
+  writeSelection(
+    selection: SharedLoginSelection | null,
+    storage?: SharedLoginStorage | null,
+    options?: { updatedAt?: number; preserveTimestamp?: boolean },
+  ): void;
+  getSession(options?: {
+    includeExtension?: boolean;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<SharedLoginSession>;
+  resolveStartupSession(options?: {
+    currentAccountKind?: 'shared' | 'local' | 'none';
+    currentPubkey?: string | null;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }): Promise<SharedLoginStartupResolution>;
+  createAccount(options?: {
+    name?: string;
+    signupRequestId?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<SharedLoginAccount | null>;
+  importNsec(
+    secret: string,
+    options?: {
+      name?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginAccount | null>;
+  importRemoteSigner(
+    session: SharedLoginRemoteSignerSession,
+    options?: {
+      name?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginAccount | null>;
+  registerExtension(
+    input?: string | { pubkey?: string; name?: string },
+    options?: {
+      name?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<SharedLoginAccount | null>;
+  selectSharedAccount(
+    pubkey: string,
+    options?: {
+      name?: string;
+      syncGlobal?: boolean;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    },
+  ): Promise<void>;
+  selectLocalAccount(pubkey: string): void;
+  signOut(options?: {
+    localOnly?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }): Promise<void>;
+  createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer;
+  createEventSigner(expectedPubkey: string): SharedLoginEventSigner;
+}
+
+export function createSharedLoginAppHelper(options: SharedLoginAppHelperOptions = {}): SharedLoginAppHelper {
+  let client: SharedLoginClient | null = null;
+  let userSelectionEpoch = 0;
+
+  function resolveStorage(explicit?: SharedLoginStorage | null): SharedLoginStorage | null {
+    if (explicit !== undefined) return explicit;
+    if (options.storage !== undefined) return options.storage;
+    return defaultStorage();
+  }
+
+  function configuredOrigin(): string | null {
+    if (typeof options.origin === 'string' && options.origin.trim()) {
+      return options.origin.trim();
+    }
+    return null;
+  }
+
+  function hasConfiguredOrigin(): boolean {
+    return configuredOrigin() !== null;
+  }
+
+  function getOrigin(): string {
+    return configuredOrigin() ?? DEFAULT_SHARED_LOGIN_ORIGIN;
+  }
+
+  function effectiveDefaultEnabled(): boolean | undefined {
+    if (typeof options.defaultEnabled === 'boolean') return options.defaultEnabled;
+    return hasConfiguredOrigin() ? true : undefined;
+  }
+
+  function isEnabled(storage?: SharedLoginStorage | null): boolean {
+    return isSharedLoginEnabled(resolveStorage(storage), {
+      allowedOrigins: options.allowedOrigins,
+      defaultEnabled: effectiveDefaultEnabled(),
+    });
+  }
+
+  function destroy(): void {
+    if (client) {
+      client.destroy();
+      client = null;
+    }
+  }
+
+  function getClient(): SharedLoginClient {
+    if (!isEnabled()) {
+      throw new SharedLoginUnavailableError('Shared login is disabled.');
+    }
+    if (!client) {
+      const factory = options.createClient ?? createSharedLoginClient;
+      client = factory({
+        origin: getOrigin(),
+        ...(options.connectTimeoutMs !== undefined ? { connectTimeoutMs: options.connectTimeoutMs } : {}),
+        ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
+        ...(options.remoteSignerTimeoutMs !== undefined ? { remoteSignerTimeoutMs: options.remoteSignerTimeoutMs } : {}),
+        ...(options.extensionWaitMs !== undefined ? { extensionWaitMs: options.extensionWaitMs } : {}),
+        ...(options.nip07 !== undefined ? { nip07: options.nip07 } : {}),
+      });
+    }
+    return client;
+  }
+
+  function resolveNip07ForApp(): LocalNip07Extension | null {
+    if (options.nip07 === null) return null;
+    if (typeof options.nip07 === 'function') return options.nip07() ?? null;
+    if (options.nip07) return options.nip07;
+    return resolveGlobalNip07();
+  }
+
+  async function fetchSessionWithFallback(opts: {
+    includeExtension?: boolean;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  } = {}): Promise<SharedLoginSession> {
+    const activeClient = getClient();
+    try {
+      return await activeClient.getSession(opts);
+    } catch (error) {
+      if (error instanceof SharedLoginError && error.code === 'INVALID_REQUEST') {
+        const accounts = await activeClient.listAccounts(opts);
+        const latest = accounts.at(-1) ?? null;
+        return {
+          status: latest ? 'active' : 'signed_out',
+          activeAccount: latest,
+          accounts,
+          updatedAt: 0,
+        };
+      }
+      throw error;
+    }
+  }
+
+  const helper: SharedLoginAppHelper = {
+    getOrigin,
+    hasConfiguredOrigin,
+    isEnabled,
+
+    initFlag(flagOptions = {}): boolean {
+      const result = applySharedLoginFlag({
+        ...flagOptions,
+        storage: flagOptions.storage !== undefined ? flagOptions.storage : resolveStorage(),
+        allowedOrigins: flagOptions.allowedOrigins ?? options.allowedOrigins,
+        defaultEnabled: effectiveDefaultEnabled(),
+      });
+      if (!result.enabled) {
+        destroy();
+      }
+      return result.enabled;
+    },
+
+    getClient,
+    destroy,
+
+    resetForTests(): void {
+      destroy();
+      userSelectionEpoch = 0;
+    },
+
+    bumpUserEpoch(): number {
+      userSelectionEpoch += 1;
+      return userSelectionEpoch;
+    },
+
+    getUserEpoch(): number {
+      return userSelectionEpoch;
+    },
+
+    getBackupUrl(npub?: string | null): string {
+      return getSharedLoginBackupUrl(npub, getOrigin());
+    },
+
+    readSelection(storage?: SharedLoginStorage | null): SharedLoginSelection | null {
+      return readSharedLoginSelection(resolveStorage(storage));
+    },
+
+    writeSelection(selection, storage, writeOptions): void {
+      writeSharedLoginSelection(selection, resolveStorage(storage), writeOptions);
+    },
+
+    async getSession(sessionOptions = {}): Promise<SharedLoginSession> {
+      return fetchSessionWithFallback(sessionOptions);
+    },
+
+    async resolveStartupSession(resolveOptions = {}): Promise<SharedLoginStartupResolution> {
+      if (!isEnabled()) {
+        return { action: 'keep', accounts: [] };
+      }
+      const startupEpoch = userSelectionEpoch;
+      let session: SharedLoginSession;
+      try {
+        session = await fetchSessionWithFallback({
+          timeoutMs: resolveOptions.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+          signal: resolveOptions.signal,
+        });
+      } catch {
+        return { action: 'keep', accounts: [], unavailable: true };
+      }
+      if (!isEnabled() || userSelectionEpoch !== startupEpoch || resolveOptions.signal?.aborted) {
+        return { action: 'keep', accounts: session.accounts, session };
+      }
+
+      const storage = resolveStorage();
+      const selection = readSharedLoginSelection(storage);
+      const selectionUpdatedAt = readSharedLoginSelectionUpdatedAt(storage);
+      const currentKind = resolveOptions.currentAccountKind ?? 'none';
+      const currentPubkey = normalizeSharedLoginPubkey(resolveOptions.currentPubkey);
+
+      if (selection?.kind === 'shared') {
+        const matched = session.accounts.find((entry) => entry.pubkey === selection.pubkey) ?? null;
+        if (matched) {
+          if (session.status === 'signed_out' && session.updatedAt > 0 && session.updatedAt > selectionUpdatedAt) {
+            writeSharedLoginSelection({ kind: 'signed_out' }, storage, { updatedAt: session.updatedAt });
+            return {
+              action: 'sign_out',
+              accounts: session.accounts,
+              session,
+              reason: 'global_signed_out',
+            };
+          }
+          if (matched.name && matched.name !== selection.name) {
+            writeSharedLoginSelection(
+              { kind: 'shared', pubkey: matched.pubkey, name: matched.name },
+              storage,
+              { preserveTimestamp: true },
+            );
+          }
+          if (currentKind !== 'shared' || currentPubkey !== matched.pubkey) {
+            return {
+              action: 'activate',
+              account: matched,
+              accounts: session.accounts,
+              session,
+              reason: 'selection',
+            };
+          }
+          return { action: 'keep', accounts: session.accounts, session };
+        }
+
+        // Selected shared identity is no longer available in login.iris.to (removed or extension unavailable).
+        if (session.status === 'active' && session.activeAccount) {
+          writeSharedLoginSelection(
+            { kind: 'shared', pubkey: session.activeAccount.pubkey, name: session.activeAccount.name },
+            storage,
+            { updatedAt: Math.max(Date.now(), session.updatedAt) },
+          );
+          return {
+            action: 'activate',
+            account: session.activeAccount,
+            accounts: session.accounts,
+            session,
+            reason: 'fallback',
+          };
+        }
+        writeSharedLoginSelection(null, storage);
+        if (currentKind === 'shared' || currentPubkey === selection.pubkey) {
+          return {
+            action: 'sign_out',
+            accounts: session.accounts,
+            session,
+            reason: 'account_removed',
+          };
+        }
+        return { action: 'keep', accounts: session.accounts, session };
+      }
+
+      if (selection?.kind === 'signed_out') {
+        if (session.status === 'active' && session.activeAccount && session.updatedAt > 0 && session.updatedAt > selectionUpdatedAt) {
+          writeSharedLoginSelection(
+            { kind: 'shared', pubkey: session.activeAccount.pubkey, name: session.activeAccount.name },
+            storage,
+            { updatedAt: session.updatedAt },
+          );
+          return {
+            action: 'activate',
+            account: session.activeAccount,
+            accounts: session.accounts,
+            session,
+            reason: 'global_active',
+          };
+        }
+        if (currentKind === 'shared') {
+          return {
+            action: 'sign_out',
+            accounts: session.accounts,
+            session,
+            reason: 'global_signed_out',
+          };
+        }
+        return { action: 'keep', accounts: session.accounts, session };
+      }
+
+      if (selection?.kind === 'local' || currentKind === 'local') {
+        return { action: 'keep', accounts: session.accounts, session };
+      }
+
+      // Fresh app origin with no prior per-app selection: follow shared active session.
+      if (session.status === 'active' && session.activeAccount) {
+        writeSharedLoginSelection(
+          { kind: 'shared', pubkey: session.activeAccount.pubkey, name: session.activeAccount.name },
+          storage,
+          { updatedAt: Math.max(Date.now(), session.updatedAt) },
+        );
+        return {
+          action: 'activate',
+          account: session.activeAccount,
+          accounts: session.accounts,
+          session,
+          reason: 'global_active',
+        };
+      }
+      if (session.status === 'signed_out' && currentKind === 'shared') {
+        writeSharedLoginSelection({ kind: 'signed_out' }, storage, {
+          updatedAt: session.updatedAt > 0 ? session.updatedAt : Date.now(),
+        });
+        return {
+          action: 'sign_out',
+          accounts: session.accounts,
+          session,
+          reason: 'global_signed_out',
+        };
+      }
+      return { action: 'keep', accounts: session.accounts, session };
+    },
+
+    async createAccount(createOptions = {}): Promise<SharedLoginAccount | null> {
+      if (!isEnabled()) return null;
+      userSelectionEpoch += 1;
+      try {
+        const account = await getClient().createAccount(createOptions);
+        writeSharedLoginSelection(
+          { kind: 'shared', pubkey: account.pubkey, name: account.name },
+          resolveStorage(),
+        );
+        return account;
+      } catch (error) {
+        if (isSharedLoginUnavailableError(error)) return null;
+        throw error;
+      }
+    },
+
+    async importNsec(secret, importOptions = {}): Promise<SharedLoginAccount | null> {
+      if (!isEnabled()) return null;
+      userSelectionEpoch += 1;
+      try {
+        const account = await getClient().importNsec(secret, importOptions);
+        writeSharedLoginSelection(
+          { kind: 'shared', pubkey: account.pubkey, name: account.name },
+          resolveStorage(),
+        );
+        return account;
+      } catch (error) {
+        if (isSharedLoginUnavailableError(error)) return null;
+        throw error;
+      }
+    },
+
+    async importRemoteSigner(sessionInput, importOptions = {}): Promise<SharedLoginAccount | null> {
+      if (!isEnabled()) return null;
+      userSelectionEpoch += 1;
+      try {
+        const account = await getClient().importRemoteSignerSession(sessionInput, importOptions);
+        writeSharedLoginSelection(
+          { kind: 'shared', pubkey: account.pubkey, name: account.name },
+          resolveStorage(),
+        );
+        return account;
+      } catch (error) {
+        if (isSharedLoginUnavailableError(error)) return null;
+        throw error;
+      }
+    },
+
+    async registerExtension(input, registerOptions = {}): Promise<SharedLoginAccount | null> {
+      if (!isEnabled()) return null;
+      userSelectionEpoch += 1;
+      let pubkey = typeof input === 'string' ? normalizeSharedLoginPubkey(input) : normalizeSharedLoginPubkey(input?.pubkey);
+      const name = registerOptions.name ?? (typeof input === 'object' && input ? input.name : undefined);
+      if (!pubkey) {
+        const extension = resolveNip07ForApp();
+        if (!extension) {
+          throw new SharedLoginError('SIGNING_FAILED', 'No Nostr browser extension found.');
+        }
+        pubkey = normalizeSharedLoginPubkey(await extension.getPublicKey());
+        if (!pubkey) {
+          throw new SharedLoginError('INVALID_REQUEST', 'Browser extension returned an invalid public key.');
+        }
+      }
+      try {
+        const account = await getClient().registerExtensionAccount({ pubkey, ...(name ? { name } : {}) }, registerOptions);
+        writeSharedLoginSelection(
+          { kind: 'shared', pubkey: account.pubkey, name: account.name },
+          resolveStorage(),
+        );
+        return account;
+      } catch (error) {
+        if (isSharedLoginUnavailableError(error)) return null;
+        throw error;
+      }
+    },
+
+    async selectSharedAccount(pubkey, selectOptions = {}): Promise<void> {
+      const normalized = normalizeSharedLoginPubkey(pubkey);
+      if (!normalized) return;
+      userSelectionEpoch += 1;
+      writeSharedLoginSelection(
+        { kind: 'shared', pubkey: normalized, ...(selectOptions.name ? { name: selectOptions.name } : {}) },
+        resolveStorage(),
+      );
+      if (selectOptions.syncGlobal && isEnabled()) {
+        try {
+          await getClient().setActiveAccount(normalized, {
+            timeoutMs: selectOptions.timeoutMs ?? DEFAULT_SIGN_OUT_TIMEOUT_MS,
+            signal: selectOptions.signal,
+          });
+        } catch {
+          // Best-effort global default sync; per-app choice is already persisted locally.
+        }
+      }
+    },
+
+    selectLocalAccount(pubkey): void {
+      const normalized = normalizeSharedLoginPubkey(pubkey);
+      if (!normalized) return;
+      userSelectionEpoch += 1;
+      writeSharedLoginSelection({ kind: 'local', pubkey: normalized }, resolveStorage());
+    },
+
+    async signOut(signOutOptions = {}): Promise<void> {
+      userSelectionEpoch += 1;
+      const storage = resolveStorage();
+      const localTimestamp = Date.now();
+      writeSharedLoginSelection({ kind: 'signed_out' }, storage, { updatedAt: localTimestamp });
+      if (signOutOptions.localOnly || !isEnabled()) return;
+      try {
+        const session = await getClient().signOut({
+          timeoutMs: signOutOptions.timeoutMs ?? DEFAULT_SIGN_OUT_TIMEOUT_MS,
+          signal: signOutOptions.signal,
+        });
+        if (session.updatedAt > localTimestamp) {
+          writeSharedLoginSelection({ kind: 'signed_out' }, storage, { updatedAt: session.updatedAt });
+        }
+      } catch {
+        // Offline/blocked bridge: local signed_out state is already persisted.
+      }
+    },
+
+    createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer {
+      return getClient().createNip07Signer(expectedPubkey);
+    },
+
+    createEventSigner(expectedPubkey: string): SharedLoginEventSigner {
+      return getClient().createEventSigner(expectedPubkey);
+    },
+  };
+
+  return helper;
+}
+
 // ============================================================================
 // Signer-origin vault & bridge host (used by login.iris.to and unit tests)
 // ============================================================================
 
-export interface StoredSharedLoginIdentity {
+export interface StoredSharedLoginIdentityBase {
   pubkey: string;
-  nsec: string;
   name?: string;
   createdAt: number;
   updatedAt: number;
@@ -1489,20 +2619,57 @@ export interface StoredSharedLoginIdentity {
   signupRequestId?: string;
 }
 
+export interface StoredSharedLoginNsecIdentity extends StoredSharedLoginIdentityBase {
+  method?: 'nsec';
+  nsec: string;
+}
+
+export interface StoredSharedLoginNip46Identity extends StoredSharedLoginIdentityBase {
+  method: 'nip46';
+  remoteSigner: SharedLoginRemoteSignerSession;
+}
+
+export interface StoredSharedLoginExtensionIdentity extends StoredSharedLoginIdentityBase {
+  method: 'extension';
+}
+
+export type StoredSharedLoginIdentity =
+  | StoredSharedLoginNsecIdentity
+  | StoredSharedLoginNip46Identity
+  | StoredSharedLoginExtensionIdentity;
+
+export interface SharedLoginVaultState {
+  identities: StoredSharedLoginIdentity[];
+  session?: SharedLoginSessionState | null;
+}
+
 export interface SharedLoginVaultStore {
   readAll(): Promise<StoredSharedLoginIdentity[]>;
   writeAll(identities: StoredSharedLoginIdentity[]): Promise<void>;
+  readState?(): Promise<SharedLoginVaultState>;
+  writeState?(state: SharedLoginVaultState): Promise<void>;
 }
 
 export interface SharedLoginVault {
-  listPublicAccounts(): Promise<SharedLoginAccount[]>;
+  listPublicAccounts(options?: { includeExtension?: boolean }): Promise<SharedLoginAccount[]>;
   listStoredIdentities(): Promise<StoredSharedLoginIdentity[]>;
+  getSession(options?: { includeExtension?: boolean }): Promise<SharedLoginSession>;
   createIdentity(options?: {
     name?: string;
     signupRequestId?: string;
     createdByOrigin?: string;
   }): Promise<SharedLoginAccount>;
-  importNsec(nsec: string, options?: { name?: string }): Promise<SharedLoginAccount>;
+  importNsec(nsec: string, options?: { name?: string; createdByOrigin?: string }): Promise<SharedLoginAccount>;
+  importRemoteSigner(
+    session: SharedLoginRemoteSignerSession,
+    options?: { name?: string; createdByOrigin?: string },
+  ): Promise<SharedLoginAccount>;
+  registerExtension(
+    pubkey: string,
+    options?: { name?: string; createdByOrigin?: string },
+  ): Promise<SharedLoginAccount>;
+  setActiveAccount(pubkey: string, options?: { updatedByOrigin?: string }): Promise<SharedLoginSession>;
+  signOut(options?: { updatedByOrigin?: string }): Promise<SharedLoginSession>;
   updateMetadata(pubkey: string, metadata: { name?: string }): Promise<SharedLoginAccount>;
   removeIdentity(pubkey: string): Promise<boolean>;
   hasIdentity(pubkey: string): Promise<boolean>;
@@ -1527,6 +2694,36 @@ function wipeCachedVaultKey(entry: CachedVaultKey): void {
   entry.conversationKeys.clear();
 }
 
+function getStoredIdentityMethod(identity: StoredSharedLoginIdentity): SharedLoginAccountMethod {
+  return normalizeSharedLoginMethod(identity.method);
+}
+
+function validateStoredSessionState(value: unknown): SharedLoginSessionState | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Record<string, unknown>;
+  const status = candidate.status === 'signed_out' ? 'signed_out' : candidate.status === 'active' ? 'active' : null;
+  if (!status) return null;
+  const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) && candidate.updatedAt >= 0
+    ? candidate.updatedAt
+    : 0;
+  const updatedByOrigin = typeof candidate.updatedByOrigin === 'string' ? candidate.updatedByOrigin : undefined;
+  if (status === 'signed_out') {
+    return {
+      status: 'signed_out',
+      updatedAt,
+      ...(updatedByOrigin ? { updatedByOrigin } : {}),
+    };
+  }
+  const activePubkey = normalizeSharedLoginPubkey(candidate.activePubkey);
+  if (!activePubkey) return null;
+  return {
+    status: 'active',
+    activePubkey,
+    updatedAt,
+    ...(updatedByOrigin ? { updatedByOrigin } : {}),
+  };
+}
+
 function validateStoredIdentity(
   value: unknown,
   resolveKey: (nsec: string) => CachedVaultKey | null,
@@ -1534,9 +2731,7 @@ function validateStoredIdentity(
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Record<string, unknown>;
   const pubkey = normalizeSharedLoginPubkey(candidate.pubkey);
-  if (!pubkey || typeof candidate.nsec !== 'string') return null;
-  const cached = resolveKey(candidate.nsec);
-  if (!cached || cached.pubkey !== pubkey) return null;
+  if (!pubkey) return null;
   const createdAt = typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
     ? candidate.createdAt
     : Date.now();
@@ -1546,24 +2741,54 @@ function validateStoredIdentity(
   const name = normalizeSharedLoginName(candidate.name);
   const createdByOrigin = typeof candidate.createdByOrigin === 'string' ? candidate.createdByOrigin : undefined;
   const signupRequestId = normalizeSignupRequestId(candidate.signupRequestId);
-  return {
+  const base: StoredSharedLoginIdentityBase = {
     pubkey,
-    nsec: candidate.nsec,
     ...(name ? { name } : {}),
     createdAt,
     updatedAt,
     ...(createdByOrigin ? { createdByOrigin } : {}),
     ...(signupRequestId ? { signupRequestId } : {}),
   };
+
+  if (candidate.method === 'extension') {
+    return { ...base, method: 'extension' };
+  }
+  if (candidate.method === 'nip46') {
+    const remoteSigner = normalizeSharedLoginRemoteSignerSession(candidate.remoteSigner);
+    if (!remoteSigner || remoteSigner.pubkey !== pubkey) return null;
+    return { ...base, method: 'nip46', remoteSigner };
+  }
+  if (candidate.method !== undefined && candidate.method !== 'nsec') return null;
+  if (typeof candidate.nsec !== 'string') return null;
+  const cached = resolveKey(candidate.nsec);
+  if (!cached || cached.pubkey !== pubkey) return null;
+  return {
+    ...base,
+    ...(candidate.method === 'nsec' ? { method: 'nsec' as const } : {}),
+    nsec: candidate.nsec,
+  };
 }
 
 export function createSharedLoginVault(
   store: SharedLoginVaultStore,
-  options: { withLock?: <T>(fn: () => Promise<T>) => Promise<T>; now?: () => number } = {},
+  options: {
+    withLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+    now?: () => number;
+    createRemoteSigner?: (session: SharedLoginRemoteSignerSession) => SharedLoginRemoteSigner;
+  } = {},
 ): SharedLoginVault {
   const withLock = options.withLock ?? (async <T>(fn: () => Promise<T>) => fn());
   const now = options.now ?? (() => Date.now());
   const decodedKeyCache = new Map<string, CachedVaultKey>();
+  let fallbackSession: SharedLoginSessionState | null = null;
+  let lastTimestamp = 0;
+
+  function nextTimestamp(minPrevious = 0): number {
+    const floor = Math.max(lastTimestamp, minPrevious);
+    const candidate = now();
+    lastTimestamp = candidate > floor ? candidate : floor + 1;
+    return lastTimestamp;
+  }
 
   function evictCachedKey(nsec: string): void {
     const existing = decodedKeyCache.get(nsec);
@@ -1631,39 +2856,138 @@ export function createSharedLoginVault(
   }
 
   function toPublicAccount(identity: StoredSharedLoginIdentity): SharedLoginAccount {
+    const method = getStoredIdentityMethod(identity);
+    const cachedNpub = method === 'nsec' && 'nsec' in identity ? decodedKeyCache.get(identity.nsec)?.npub : undefined;
     return {
       pubkey: identity.pubkey,
-      npub: decodedKeyCache.get(identity.nsec)?.npub ?? nip19.npubEncode(identity.pubkey),
+      npub: cachedNpub ?? nip19.npubEncode(identity.pubkey),
+      method,
       ...(identity.name ? { name: identity.name } : {}),
       createdAt: identity.createdAt,
     };
   }
 
-  async function readValidated(): Promise<StoredSharedLoginIdentity[]> {
-    const raw = await store.readAll();
+  async function readValidatedState(): Promise<{
+    identities: StoredSharedLoginIdentity[];
+    session: SharedLoginSessionState | null;
+  }> {
+    let rawIdentities: StoredSharedLoginIdentity[];
+    let rawSession: SharedLoginSessionState | null;
+    if (store.readState) {
+      const state = await store.readState();
+      rawIdentities = Array.isArray(state?.identities) ? state.identities : [];
+      rawSession = validateStoredSessionState(state?.session);
+    } else {
+      rawIdentities = await store.readAll();
+      rawSession = fallbackSession;
+    }
     const byPubkey = new Map<string, StoredSharedLoginIdentity>();
     const activeNsecs = new Set<string>();
-    for (const item of raw) {
+    for (const item of rawIdentities) {
       const valid = validateStoredIdentity(item, resolveCachedKey);
       if (valid) {
         byPubkey.set(valid.pubkey, valid);
-        activeNsecs.add(valid.nsec);
+        if (getStoredIdentityMethod(valid) === 'nsec' && 'nsec' in valid) {
+          activeNsecs.add(valid.nsec);
+        }
       }
     }
     for (const cachedNsec of [...decodedKeyCache.keys()]) {
       if (!activeNsecs.has(cachedNsec)) evictCachedKey(cachedNsec);
     }
-    return [...byPubkey.values()].sort((a, b) => a.createdAt - b.createdAt);
+    return {
+      identities: [...byPubkey.values()].sort((a, b) => a.createdAt - b.createdAt),
+      session: rawSession,
+    };
+  }
+
+  async function writeValidatedState(
+    identities: StoredSharedLoginIdentity[],
+    session: SharedLoginSessionState | null,
+  ): Promise<void> {
+    if (store.writeState) {
+      await store.writeState({ identities, session });
+    } else {
+      fallbackSession = session;
+      await store.writeAll(identities);
+    }
+  }
+
+  function buildPublicSession(
+    identities: readonly StoredSharedLoginIdentity[],
+    sessionState: SharedLoginSessionState | null,
+    includeExtension: boolean,
+  ): SharedLoginSession {
+    const filtered = includeExtension
+      ? identities
+      : identities.filter((item) => getStoredIdentityMethod(item) !== 'extension');
+    const accounts = filtered.map(toPublicAccount);
+    if (!sessionState) {
+      const latest = accounts.at(-1) ?? null;
+      return {
+        status: latest ? 'active' : 'signed_out',
+        activeAccount: latest,
+        accounts,
+        updatedAt: 0,
+      };
+    }
+    if (sessionState.status === 'signed_out') {
+      return {
+        status: 'signed_out',
+        activeAccount: null,
+        accounts,
+        updatedAt: sessionState.updatedAt,
+      };
+    }
+    const matched = sessionState.activePubkey
+      ? accounts.find((item) => item.pubkey === sessionState.activePubkey) ?? null
+      : null;
+    if (matched) {
+      return {
+        status: 'active',
+        activeAccount: matched,
+        accounts,
+        updatedAt: sessionState.updatedAt,
+      };
+    }
+    // If active pubkey was filtered out (e.g. legacy client omitting extension accounts), fall back cleanly.
+    const fallbackActive = !includeExtension && sessionState.activePubkey && identities.some((item) => item.pubkey === sessionState.activePubkey)
+      ? accounts.at(-1) ?? null
+      : null;
+    return {
+      status: fallbackActive ? 'active' : 'signed_out',
+      activeAccount: fallbackActive,
+      accounts,
+      updatedAt: sessionState.updatedAt,
+    };
+  }
+
+  function createRemoteSignerForIdentity(identity: StoredSharedLoginNip46Identity): SharedLoginRemoteSigner {
+    if (!options.createRemoteSigner) {
+      throw new SharedLoginError('SIGNING_FAILED', 'Remote signer transport is not configured.');
+    }
+    return options.createRemoteSigner(identity.remoteSigner);
   }
 
   return {
-    async listPublicAccounts(): Promise<SharedLoginAccount[]> {
-      const identities = await readValidated();
-      return identities.map(toPublicAccount);
+    async listPublicAccounts(listOptions = {}): Promise<SharedLoginAccount[]> {
+      const includeExtension = listOptions.includeExtension !== false;
+      const { identities } = await readValidatedState();
+      const filtered = includeExtension
+        ? identities
+        : identities.filter((item) => getStoredIdentityMethod(item) !== 'extension');
+      return filtered.map(toPublicAccount);
     },
 
     async listStoredIdentities(): Promise<StoredSharedLoginIdentity[]> {
-      return readValidated();
+      const { identities } = await readValidatedState();
+      return identities;
+    },
+
+    async getSession(sessionOptions = {}): Promise<SharedLoginSession> {
+      const includeExtension = sessionOptions.includeExtension !== false;
+      const { identities, session } = await readValidatedState();
+      return buildPublicSession(identities, session, includeExtension);
     },
 
     async createIdentity(createOptions = {}): Promise<SharedLoginAccount> {
@@ -1672,18 +2996,25 @@ export function createSharedLoginVault(
       const createdByOrigin = createOptions.createdByOrigin;
 
       return withLock(async () => {
-        const identities = await readValidated();
+        const { identities, session } = await readValidatedState();
         if (signupRequestId) {
           const existing = identities.find((item) =>
             item.signupRequestId === signupRequestId
             && (!createdByOrigin || !item.createdByOrigin || item.createdByOrigin === createdByOrigin),
           );
           if (existing) {
+            const timestamp = nextTimestamp(session?.updatedAt ?? 0);
             if (name && existing.name !== name) {
               existing.name = name;
-              existing.updatedAt = now();
-              await store.writeAll(identities);
+              existing.updatedAt = timestamp;
             }
+            const nextSession: SharedLoginSessionState = {
+              status: 'active',
+              activePubkey: existing.pubkey,
+              updatedAt: timestamp,
+              ...(createdByOrigin ? { updatedByOrigin: createdByOrigin } : {}),
+            };
+            await writeValidatedState(identities, nextSession);
             return toPublicAccount(existing);
           }
         }
@@ -1692,9 +3023,10 @@ export function createSharedLoginVault(
         try {
           const pubkey = getPublicKey(secretKey).toLowerCase();
           const nsec = nip19.nsecEncode(secretKey);
-          const timestamp = now();
-          const next: StoredSharedLoginIdentity = {
+          const timestamp = nextTimestamp(session?.updatedAt ?? 0);
+          const next: StoredSharedLoginNsecIdentity = {
             pubkey,
+            method: 'nsec',
             nsec,
             ...(name ? { name } : {}),
             createdAt: timestamp,
@@ -1703,7 +3035,13 @@ export function createSharedLoginVault(
             ...(signupRequestId ? { signupRequestId } : {}),
           };
           identities.push(next);
-          await store.writeAll(identities);
+          const nextSession: SharedLoginSessionState = {
+            status: 'active',
+            activePubkey: pubkey,
+            updatedAt: timestamp,
+            ...(createdByOrigin ? { updatedByOrigin: createdByOrigin } : {}),
+          };
+          await writeValidatedState(identities, nextSession);
           cacheDecodedKey(nsec, secretKey, pubkey);
           return toPublicAccount(next);
         } finally {
@@ -1713,49 +3051,204 @@ export function createSharedLoginVault(
     },
 
     async importNsec(rawNsec: string, importOptions = {}): Promise<SharedLoginAccount> {
-      const trimmed = rawNsec.trim();
-      let decoded: ReturnType<typeof nip19.decode>;
-      try {
-        decoded = nip19.decode(trimmed);
-      } catch {
+      const secretKey = decodeSharedLoginSecretKey(rawNsec);
+      if (!secretKey) {
         throw new SharedLoginError('INVALID_REQUEST', 'Enter a valid nsec secret key.');
       }
-      if (decoded.type !== 'nsec') {
-        throw new SharedLoginError('INVALID_REQUEST', 'Enter a valid nsec secret key.');
-      }
-      const secretKey = decoded.data as Uint8Array;
       const pubkey = getPublicKey(secretKey).toLowerCase();
       const canonicalNsec = nip19.nsecEncode(secretKey);
       const name = normalizeSharedLoginName(importOptions.name);
+      const createdByOrigin = importOptions.createdByOrigin;
 
       return withLock(async () => {
         try {
-          const identities = await readValidated();
-          const existing = identities.find((item) => item.pubkey === pubkey);
-          const timestamp = now();
-          if (existing) {
-            if (name) {
-              existing.name = name;
-              existing.updatedAt = timestamp;
-              await store.writeAll(identities);
-            }
-            cacheDecodedKey(existing.nsec, secretKey, pubkey);
-            return toPublicAccount(existing);
+          const { identities, session } = await readValidatedState();
+          const existingIndex = identities.findIndex((item) => item.pubkey === pubkey);
+          const timestamp = nextTimestamp(session?.updatedAt ?? 0);
+          const nextSession: SharedLoginSessionState = {
+            status: 'active',
+            activePubkey: pubkey,
+            updatedAt: timestamp,
+            ...(createdByOrigin ? { updatedByOrigin: createdByOrigin } : {}),
+          };
+          if (existingIndex >= 0) {
+            const existing = identities[existingIndex]!;
+            const mergedName = name ?? existing.name;
+            const upgraded: StoredSharedLoginNsecIdentity = {
+              pubkey,
+              method: 'nsec',
+              nsec: canonicalNsec,
+              ...(mergedName ? { name: mergedName } : {}),
+              createdAt: existing.createdAt,
+              updatedAt: timestamp,
+              ...(existing.createdByOrigin ? { createdByOrigin: existing.createdByOrigin } : createdByOrigin ? { createdByOrigin } : {}),
+              ...(existing.signupRequestId ? { signupRequestId: existing.signupRequestId } : {}),
+            };
+            identities[existingIndex] = upgraded;
+            await writeValidatedState(identities, nextSession);
+            cacheDecodedKey(canonicalNsec, secretKey, pubkey);
+            return toPublicAccount(upgraded);
           }
-          const created: StoredSharedLoginIdentity = {
+          const created: StoredSharedLoginNsecIdentity = {
             pubkey,
+            method: 'nsec',
             nsec: canonicalNsec,
             ...(name ? { name } : {}),
             createdAt: timestamp,
             updatedAt: timestamp,
+            ...(createdByOrigin ? { createdByOrigin } : {}),
           };
           identities.push(created);
-          await store.writeAll(identities);
+          await writeValidatedState(identities, nextSession);
           cacheDecodedKey(canonicalNsec, secretKey, pubkey);
           return toPublicAccount(created);
         } finally {
           secretKey.fill(0);
         }
+      });
+    },
+
+    async importRemoteSigner(
+      rawSession: SharedLoginRemoteSignerSession,
+      importOptions = {},
+    ): Promise<SharedLoginAccount> {
+      const normalizedSession = normalizeSharedLoginRemoteSignerSession(rawSession);
+      if (!normalizedSession) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid remote signer session.');
+      }
+      const pubkey = normalizedSession.pubkey;
+      const name = normalizeSharedLoginName(importOptions.name);
+      const createdByOrigin = importOptions.createdByOrigin;
+
+      return withLock(async () => {
+        const { identities, session } = await readValidatedState();
+        const existingIndex = identities.findIndex((item) => item.pubkey === pubkey);
+        const timestamp = nextTimestamp(session?.updatedAt ?? 0);
+        const nextSession: SharedLoginSessionState = {
+          status: 'active',
+          activePubkey: pubkey,
+          updatedAt: timestamp,
+          ...(createdByOrigin ? { updatedByOrigin: createdByOrigin } : {}),
+        };
+        if (existingIndex >= 0) {
+          const existing = identities[existingIndex]!;
+          if (getStoredIdentityMethod(existing) === 'nsec') {
+            // Never clobber an existing stored nsec when a remote signer for the same pubkey connects.
+            if (name && existing.name !== name) {
+              existing.name = name;
+              existing.updatedAt = timestamp;
+            }
+            await writeValidatedState(identities, nextSession);
+            return toPublicAccount(existing);
+          }
+          const mergedName = name ?? existing.name;
+          const updated: StoredSharedLoginNip46Identity = {
+            pubkey,
+            method: 'nip46',
+            remoteSigner: normalizedSession,
+            ...(mergedName ? { name: mergedName } : {}),
+            createdAt: existing.createdAt,
+            updatedAt: timestamp,
+            ...(existing.createdByOrigin ? { createdByOrigin: existing.createdByOrigin } : createdByOrigin ? { createdByOrigin } : {}),
+          };
+          identities[existingIndex] = updated;
+          await writeValidatedState(identities, nextSession);
+          return toPublicAccount(updated);
+        }
+        const created: StoredSharedLoginNip46Identity = {
+          pubkey,
+          method: 'nip46',
+          remoteSigner: normalizedSession,
+          ...(name ? { name } : {}),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          ...(createdByOrigin ? { createdByOrigin } : {}),
+        };
+        identities.push(created);
+        await writeValidatedState(identities, nextSession);
+        return toPublicAccount(created);
+      });
+    },
+
+    async registerExtension(
+      rawPubkey: string,
+      registerOptions = {},
+    ): Promise<SharedLoginAccount> {
+      const pubkey = normalizeSharedLoginPubkey(rawPubkey);
+      if (!pubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Extension pubkey must be 64-char hex.');
+      }
+      const name = normalizeSharedLoginName(registerOptions.name);
+      const createdByOrigin = registerOptions.createdByOrigin;
+
+      return withLock(async () => {
+        const { identities, session } = await readValidatedState();
+        const existingIndex = identities.findIndex((item) => item.pubkey === pubkey);
+        const timestamp = nextTimestamp(session?.updatedAt ?? 0);
+        const nextSession: SharedLoginSessionState = {
+          status: 'active',
+          activePubkey: pubkey,
+          updatedAt: timestamp,
+          ...(createdByOrigin ? { updatedByOrigin: createdByOrigin } : {}),
+        };
+        if (existingIndex >= 0) {
+          const existing = identities[existingIndex]!;
+          // Preserve existing nsec or nip46 capability while activating this identity.
+          if (name && existing.name !== name) {
+            existing.name = name;
+            existing.updatedAt = timestamp;
+          }
+          await writeValidatedState(identities, nextSession);
+          return toPublicAccount(existing);
+        }
+        const created: StoredSharedLoginExtensionIdentity = {
+          pubkey,
+          method: 'extension',
+          ...(name ? { name } : {}),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          ...(createdByOrigin ? { createdByOrigin } : {}),
+        };
+        identities.push(created);
+        await writeValidatedState(identities, nextSession);
+        return toPublicAccount(created);
+      });
+    },
+
+    async setActiveAccount(pubkey: string, activeOptions = {}): Promise<SharedLoginSession> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+      }
+      return withLock(async () => {
+        const { identities, session } = await readValidatedState();
+        const target = identities.find((item) => item.pubkey === normalizedPubkey);
+        if (!target) {
+          throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Shared identity not found.');
+        }
+        const timestamp = nextTimestamp(session?.updatedAt ?? 0);
+        const nextSession: SharedLoginSessionState = {
+          status: 'active',
+          activePubkey: normalizedPubkey,
+          updatedAt: timestamp,
+          ...(activeOptions.updatedByOrigin ? { updatedByOrigin: activeOptions.updatedByOrigin } : {}),
+        };
+        await writeValidatedState(identities, nextSession);
+        return buildPublicSession(identities, nextSession, true);
+      });
+    },
+
+    async signOut(signOutOptions = {}): Promise<SharedLoginSession> {
+      return withLock(async () => {
+        const { identities, session } = await readValidatedState();
+        const timestamp = nextTimestamp(session?.updatedAt ?? 0);
+        const nextSession: SharedLoginSessionState = {
+          status: 'signed_out',
+          updatedAt: timestamp,
+          ...(signOutOptions.updatedByOrigin ? { updatedByOrigin: signOutOptions.updatedByOrigin } : {}),
+        };
+        await writeValidatedState(identities, nextSession);
+        return buildPublicSession(identities, nextSession, true);
       });
     },
 
@@ -1766,7 +3259,7 @@ export function createSharedLoginVault(
       }
       const name = normalizeSharedLoginName(metadata.name);
       return withLock(async () => {
-        const identities = await readValidated();
+        const { identities, session } = await readValidatedState();
         const target = identities.find((item) => item.pubkey === normalizedPubkey);
         if (!target) {
           throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Shared identity not found.');
@@ -1774,7 +3267,7 @@ export function createSharedLoginVault(
         if (name !== undefined && target.name !== name) {
           target.name = name;
           target.updatedAt = now();
-          await store.writeAll(identities);
+          await writeValidatedState(identities, session);
         }
         return toPublicAccount(target);
       });
@@ -1784,10 +3277,18 @@ export function createSharedLoginVault(
       const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
       if (!normalizedPubkey) return false;
       return withLock(async () => {
-        const identities = await readValidated();
+        const { identities, session } = await readValidatedState();
         const remaining = identities.filter((item) => item.pubkey !== normalizedPubkey);
         if (remaining.length === identities.length) return false;
-        await store.writeAll(remaining);
+        let nextSession = session;
+        if (session?.status === 'active' && session.activePubkey === normalizedPubkey) {
+          const timestamp = nextTimestamp(session.updatedAt);
+          const fallback = remaining.at(-1);
+          nextSession = fallback
+            ? { status: 'active', activePubkey: fallback.pubkey, updatedAt: timestamp }
+            : { status: 'signed_out', updatedAt: timestamp };
+        }
+        await writeValidatedState(remaining, nextSession);
         for (const [nsec, cached] of [...decodedKeyCache.entries()]) {
           if (cached.pubkey === normalizedPubkey) evictCachedKey(nsec);
         }
@@ -1798,7 +3299,7 @@ export function createSharedLoginVault(
     async hasIdentity(pubkey: string): Promise<boolean> {
       const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
       if (!normalizedPubkey) return false;
-      const identities = await readValidated();
+      const { identities } = await readValidatedState();
       return identities.some((item) => item.pubkey === normalizedPubkey);
     },
 
@@ -1808,12 +3309,29 @@ export function createSharedLoginVault(
         throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
       }
       const cleanDraft = sanitizeSharedLoginEventDraft(draft, normalizedPubkey);
-      const identities = await readValidated();
+      const { identities } = await readValidatedState();
       const identity = identities.find((item) => item.pubkey === normalizedPubkey);
       if (!identity) {
         throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
       }
-      const cached = resolveCachedKey(identity.nsec);
+      const method = getStoredIdentityMethod(identity);
+      if (method === 'extension') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Browser extension identities must be signed locally via window.nostr.');
+      }
+      if (method === 'nip46') {
+        const remote = createRemoteSignerForIdentity(identity as StoredSharedLoginNip46Identity);
+        try {
+          const signed = await remote.signEvent(cleanDraft);
+          return verifySharedLoginSignedEvent(signed, normalizedPubkey, cleanDraft);
+        } catch (error) {
+          if (error instanceof SharedLoginError) throw error;
+          throw new SharedLoginError(
+            'SIGNING_FAILED',
+            error instanceof Error && error.message ? error.message : 'Remote signer signing failed.',
+          );
+        }
+      }
+      const cached = resolveCachedKey((identity as StoredSharedLoginNsecIdentity).nsec);
       if (!cached) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
       }
@@ -1833,12 +3351,35 @@ export function createSharedLoginVault(
       if (typeof plaintext !== 'string' || plaintext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
         throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 plaintext.');
       }
-      const identities = await readValidated();
+      const { identities } = await readValidatedState();
       const identity = identities.find((item) => item.pubkey === normalizedPubkey);
       if (!identity) {
         throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
       }
-      const cached = resolveCachedKey(identity.nsec);
+      const method = getStoredIdentityMethod(identity);
+      if (method === 'extension') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Browser extension identities must encrypt locally via window.nostr.');
+      }
+      if (method === 'nip46') {
+        const remote = createRemoteSignerForIdentity(identity as StoredSharedLoginNip46Identity);
+        if (typeof remote.nip44Encrypt !== 'function') {
+          throw new SharedLoginError('SIGNING_FAILED', 'Remote signer does not support NIP-44 encryption.');
+        }
+        try {
+          const ciphertext = await remote.nip44Encrypt(normalizedRecipient, plaintext);
+          if (typeof ciphertext !== 'string' || !ciphertext) {
+            throw new SharedLoginError('SIGNING_FAILED', 'Remote signer returned invalid NIP-44 ciphertext.');
+          }
+          return ciphertext;
+        } catch (error) {
+          if (error instanceof SharedLoginError) throw error;
+          throw new SharedLoginError(
+            'SIGNING_FAILED',
+            error instanceof Error && error.message ? error.message : 'Remote signer NIP-44 encryption failed.',
+          );
+        }
+      }
+      const cached = resolveCachedKey((identity as StoredSharedLoginNsecIdentity).nsec);
       if (!cached) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
       }
@@ -1862,12 +3403,35 @@ export function createSharedLoginVault(
       if (typeof ciphertext !== 'string' || !ciphertext || ciphertext.length > MAX_SHARED_LOGIN_NIP44_TEXT_LENGTH) {
         throw new SharedLoginError('INVALID_REQUEST', 'Invalid NIP-44 ciphertext.');
       }
-      const identities = await readValidated();
+      const { identities } = await readValidatedState();
       const identity = identities.find((item) => item.pubkey === normalizedPubkey);
       if (!identity) {
         throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
       }
-      const cached = resolveCachedKey(identity.nsec);
+      const method = getStoredIdentityMethod(identity);
+      if (method === 'extension') {
+        throw new SharedLoginError('SIGNING_FAILED', 'Browser extension identities must decrypt locally via window.nostr.');
+      }
+      if (method === 'nip46') {
+        const remote = createRemoteSignerForIdentity(identity as StoredSharedLoginNip46Identity);
+        if (typeof remote.nip44Decrypt !== 'function') {
+          throw new SharedLoginError('SIGNING_FAILED', 'Remote signer does not support NIP-44 decryption.');
+        }
+        try {
+          const plaintext = await remote.nip44Decrypt(normalizedSender, ciphertext);
+          if (typeof plaintext !== 'string') {
+            throw new SharedLoginError('SIGNING_FAILED', 'Remote signer returned invalid NIP-44 plaintext.');
+          }
+          return plaintext;
+        } catch (error) {
+          if (error instanceof SharedLoginError) throw error;
+          throw new SharedLoginError(
+            'SIGNING_FAILED',
+            error instanceof Error && error.message ? error.message : 'Remote signer NIP-44 decryption failed.',
+          );
+        }
+      }
+      const cached = resolveCachedKey((identity as StoredSharedLoginNsecIdentity).nsec);
       if (!cached) {
         throw new SharedLoginError('SIGNING_FAILED', 'Stored identity key is invalid.');
       }
@@ -1922,13 +3486,29 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
             transfer: [],
           };
         case 'listAccounts': {
-          const accounts = await options.vault.listPublicAccounts();
+          const params = request.params ?? {};
+          const includeExtension = params.includeExtension === true;
+          const session = await options.vault.getSession({ includeExtension });
           return {
             response: {
               protocol: SHARED_LOGIN_PROTOCOL,
               id,
               ok: true,
-              result: { accounts },
+              result: { accounts: session.accounts, session },
+            },
+            transfer: [],
+          };
+        }
+        case 'getSession': {
+          const params = request.params ?? {};
+          const includeExtension = params.includeExtension === true;
+          const session = await options.vault.getSession({ includeExtension });
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { session },
             },
             transfer: [],
           };
@@ -1946,6 +3526,98 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
               id,
               ok: true,
               result: { account },
+            },
+            transfer: [],
+          };
+        }
+        case 'importNsec': {
+          const params = request.params ?? {};
+          if (typeof params.nsec !== 'string') {
+            throw new SharedLoginError('INVALID_REQUEST', 'Missing secret key.');
+          }
+          const account = await options.vault.importNsec(params.nsec, {
+            name: typeof params.name === 'string' ? params.name : undefined,
+            createdByOrigin: callerOrigin,
+          });
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { account },
+            },
+            transfer: [],
+          };
+        }
+        case 'importRemoteSigner': {
+          const params = request.params ?? {};
+          const account = await options.vault.importRemoteSigner(
+            params.session as SharedLoginRemoteSignerSession,
+            {
+              name: typeof params.name === 'string' ? params.name : undefined,
+              createdByOrigin: callerOrigin,
+            },
+          );
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { account },
+            },
+            transfer: [],
+          };
+        }
+        case 'registerExtensionAccount': {
+          const params = request.params ?? {};
+          if (typeof params.pubkey !== 'string') {
+            throw new SharedLoginError('INVALID_REQUEST', 'Missing pubkey.');
+          }
+          const account = await options.vault.registerExtension(params.pubkey, {
+            name: typeof params.name === 'string' ? params.name : undefined,
+            createdByOrigin: callerOrigin,
+          });
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { account },
+            },
+            transfer: [],
+          };
+        }
+        case 'setActiveAccount': {
+          const params = request.params ?? {};
+          if (typeof params.pubkey !== 'string') {
+            throw new SharedLoginError('INVALID_REQUEST', 'Missing pubkey.');
+          }
+          await options.vault.setActiveAccount(params.pubkey, { updatedByOrigin: callerOrigin });
+          const session = await options.vault.getSession({
+            includeExtension: params.includeExtension === true,
+          });
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { session },
+            },
+            transfer: [],
+          };
+        }
+        case 'signOut': {
+          const params = request.params ?? {};
+          await options.vault.signOut({ updatedByOrigin: callerOrigin });
+          const session = await options.vault.getSession({
+            includeExtension: params.includeExtension === true,
+          });
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { session },
             },
             transfer: [],
           };
@@ -1988,9 +3660,9 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
               transfer: [],
             };
           }
-          const accounts = await options.vault.listPublicAccounts();
-          const latest = accounts.at(-1);
-          if (!latest) {
+          const session = await options.vault.getSession({ includeExtension: false });
+          const target = session.activeAccount ?? session.accounts.at(-1);
+          if (!target) {
             throw new SharedLoginError('NO_ACCOUNT', 'No shared identity exists yet.');
           }
           return {
@@ -1998,7 +3670,7 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
               protocol: SHARED_LOGIN_PROTOCOL,
               id,
               ok: true,
-              result: { pubkey: latest.pubkey },
+              result: { pubkey: target.pubkey },
             },
             transfer: [],
           };

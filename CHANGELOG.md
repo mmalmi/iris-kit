@@ -1,5 +1,12 @@
 # Changelog
 
+## runtime-v0.2.31
+
+- Release `@iris/identity` 0.6.0:
+  - Support shared `nsec` import (bech32 & 64-char hex), NIP-46 remote signer sessions (`importRemoteSignerSession`, stripping single-use pairing secrets and signing/NIP-44 via `login.iris.to/bridge`), and NIP-07 browser extension accounts (`registerExtensionAccount`, hidden from legacy clients and delegated locally to `window.nostr` in `SharedLoginClient`).
+  - Add shared active session & sign-out state (`getSession`, `setActiveAccount`, `signOut`) without deleting stored secret keys, plus `createSharedLoginAppHelper` so consumer apps share per-app identity selection, multi-account hydration, login forwarding, and sign-out in one place.
+- Update `apps/login-bridge` (`login.iris.to`): persist session state atomically alongside identities, request persistent storage best-effort on write, allow `connect-src wss:` for NIP-46 relays (with allowlist parity tested against `DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS`), and add NIP-46 / NIP-07 connection and default/sign-out controls on the backup page.
+
 ## runtime-v0.2.29
 
 - Optimize `@iris/nostr-content` 0.1.1: zero-allocation streaming Bech32/NIP-19 codec, separable 2D IDCT + cached cosine tables + two-zone sRGB LUT + reusable scratch canvas in BlurHash, precompiled regex scanners with plain-text fast paths and lazy URL-range scanning, single-pass URL punctuation trimmer, and single-parse embed detection (`createNoteEmbedFromParsedUrl`).
