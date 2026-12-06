@@ -9,7 +9,6 @@ const listEl = document.getElementById('identities')!;
 const statusEl = document.getElementById('status')!;
 const importForm = document.getElementById('import-form') as HTMLFormElement;
 const importNsecInput = document.getElementById('import-nsec') as HTMLInputElement;
-const importNameInput = document.getElementById('import-name') as HTMLInputElement;
 const importErrorEl = document.getElementById('import-error')!;
 
 const revealedPubkeys = new Set<string>();
@@ -201,11 +200,8 @@ importForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   importErrorEl.textContent = '';
   try {
-    const imported = await vault.importNsec(importNsecInput.value, {
-      name: importNameInput.value,
-    });
+    const imported = await vault.importNsec(importNsecInput.value);
     importNsecInput.value = '';
-    importNameInput.value = '';
     setStatus(`Imported ${imported.name || imported.npub.slice(0, 16)}.`);
     await render();
   } catch (error) {

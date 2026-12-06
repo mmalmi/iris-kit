@@ -17,8 +17,13 @@ export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
 export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';
 export const IRIS_LOGIN_ENABLED_STORAGE_KEY = 'iris:shared-login:enabled';
 export const IRIS_LOGIN_SELECTION_STORAGE_KEY = 'iris:shared-login:selection';
+export const SHARED_LOGIN_SOCIAL_GRAPH_NAMESPACE = 'social-graph' as const;
+export const MAX_SHARED_LOGIN_BLOB_BYTES = 16 * 1024 * 1024;
+export const MAX_SHARED_LOGIN_FALLBACK_BLOB_BYTES = 256 * 1024;
 
 const HEX_PUBKEY_PATTERN = /^[0-9a-f]{64}$/;
+const BLOB_NAMESPACE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const MAX_BLOB_SOURCE_LENGTH = 128;
 const DEFAULT_CONNECT_TIMEOUT_MS = 3_500;
 const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 const MAX_DISPLAY_NAME_LENGTH = 80;
@@ -450,13 +455,127 @@ function parseSharedLoginAccount(value: unknown): SharedLoginAccount | null {
   return name ? { pubkey, npub, name, createdAt } : { pubkey, npub, createdAt };
 }
 
+export interface SharedLoginBlobMeta {
+  accountPubkey: string;
+  namespace: string;
+  source: string;
+  graphRoot?: string;
+  digest: string;
+  bytesSha256: string;
+  byteLength: number;
+  updatedAt: number;
+}
+
+export interface SharedLoginBlobFallbackInput {
+  source: string;
+  graphRoot?: string;
+  digest: string;
+  bytesSha256: string;
+  updatedAt: number;
+  bytes: Uint8Array | ArrayBuffer;
+}
+
+export interface SharedLoginBlobPutInput {
+  accountPubkey: string;
+  namespace: string;
+  source: string;
+  graphRoot?: string;
+  digest: string;
+  bytesSha256: string;
+  updatedAt: number;
+  bytes: Uint8Array | ArrayBuffer;
+  fallback?: SharedLoginBlobFallbackInput;
+}
+
+export interface SharedLoginBlobReadResult {
+  meta: SharedLoginBlobMeta;
+  bytes: ArrayBuffer;
+}
+
+export interface SharedLoginBlobStore {
+  getMeta(accountPubkey: string, namespace: string): Promise<SharedLoginBlobMeta | null>;
+  get(accountPubkey: string, namespace: string): Promise<SharedLoginBlobReadResult | null>;
+  put(input: SharedLoginBlobPutInput): Promise<SharedLoginBlobMeta | null>;
+}
+
+function normalizeBlobNamespace(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return BLOB_NAMESPACE_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+function normalizeBlobSource(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_BLOB_SOURCE_LENGTH ? trimmed : null;
+}
+
+function toBoundedBlobBytes(value: unknown, maxBytes: number): Uint8Array | null {
+  if (ArrayBuffer.isView(value) && value.byteLength > 0 && value.byteLength <= maxBytes) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (value instanceof ArrayBuffer && value.byteLength > 0 && value.byteLength <= maxBytes) {
+    return new Uint8Array(value);
+  }
+  return null;
+}
+
+function toTransferableArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function parseSharedLoginBlobMeta(raw: unknown): SharedLoginBlobMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Record<string, unknown>;
+  const accountPubkey = normalizeSharedLoginPubkey(candidate.accountPubkey);
+  const namespace = normalizeBlobNamespace(candidate.namespace);
+  const source = normalizeBlobSource(candidate.source);
+  const digest = normalizeSharedLoginPubkey(candidate.digest);
+  const bytesSha256 = normalizeSharedLoginPubkey(candidate.bytesSha256);
+  const graphRoot = candidate.graphRoot !== undefined
+    ? normalizeSharedLoginPubkey(candidate.graphRoot)
+    : undefined;
+  if (
+    !accountPubkey
+    || !namespace
+    || !source
+    || !digest
+    || !bytesSha256
+    || (candidate.graphRoot !== undefined && !graphRoot)
+    || typeof candidate.byteLength !== 'number'
+    || !Number.isSafeInteger(candidate.byteLength)
+    || candidate.byteLength <= 0
+    || candidate.byteLength > MAX_SHARED_LOGIN_BLOB_BYTES
+  ) {
+    return null;
+  }
+  const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
+    ? candidate.updatedAt
+    : 0;
+  return {
+    accountPubkey,
+    namespace,
+    source,
+    ...(graphRoot ? { graphRoot } : {}),
+    digest,
+    bytesSha256,
+    byteLength: candidate.byteLength,
+    updatedAt,
+  };
+}
+
 export type SharedLoginBridgeMethod =
   | 'ping'
   | 'listAccounts'
   | 'createAccount'
   | 'updateAccountMetadata'
   | 'getPublicKey'
-  | 'signEvent';
+  | 'signEvent'
+  | 'getBlobMeta'
+  | 'getBlob'
+  | 'putBlob';
 
 export interface SharedLoginBridgeRequest {
   protocol: typeof SHARED_LOGIN_PROTOCOL;
@@ -511,6 +630,20 @@ export interface SharedLoginClient {
   ): Promise<Event>;
   createNip07Signer(expectedPubkey: string): SharedLoginNip07Signer;
   createEventSigner(expectedPubkey: string): SharedLoginEventSigner;
+  getBlobMeta(
+    accountPubkey: string,
+    namespace: string,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<SharedLoginBlobMeta | null>;
+  getBlob(
+    accountPubkey: string,
+    namespace: string,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<SharedLoginBlobReadResult | null>;
+  putBlob(
+    input: SharedLoginBlobPutInput,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<{ stored: boolean; meta: SharedLoginBlobMeta | null }>;
   destroy(): void;
 }
 
@@ -614,6 +747,7 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
     params: Record<string, unknown> | undefined,
     timeoutMs: number,
     signal?: AbortSignal,
+    transfer?: Transferable[],
   ): Promise<Record<string, unknown>> {
     if (destroyed) {
       return Promise.reject(new SharedLoginUnavailableError('Shared login client has been closed.'));
@@ -653,7 +787,11 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
         ...(params ? { params } : {}),
       };
       try {
-        targetWindow.postMessage(message, origin);
+        if (transfer && transfer.length > 0) {
+          targetWindow.postMessage(message, origin, transfer);
+        } else {
+          targetWindow.postMessage(message, origin);
+        }
       } catch {
         if (pending.delete(id)) {
           clearTimeout(timer);
@@ -796,11 +934,11 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
   async function request(
     method: SharedLoginBridgeMethod,
     params?: Record<string, unknown>,
-    optionsArg: { signal?: AbortSignal; timeoutMs?: number } = {},
+    optionsArg: { signal?: AbortSignal; timeoutMs?: number; transfer?: Transferable[] } = {},
   ): Promise<Record<string, unknown>> {
     const timeoutMs = optionsArg.timeoutMs ?? requestTimeoutMs;
     await ensureConnected(Math.min(connectTimeoutMs, timeoutMs), optionsArg.signal);
-    return sendRaw(method, params, timeoutMs, optionsArg.signal);
+    return sendRaw(method, params, timeoutMs, optionsArg.signal, optionsArg.transfer);
   }
 
   const client: SharedLoginClient = {
@@ -914,6 +1052,121 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
           return verifySharedLoginSignedEvent(signed, verifiedPubkey, sanitized);
         },
       };
+    },
+
+    async getBlobMeta(accountPubkey, namespace, optionsArg = {}): Promise<SharedLoginBlobMeta | null> {
+      const normalizedAccount = normalizeSharedLoginPubkey(accountPubkey);
+      const normalizedNamespace = normalizeBlobNamespace(namespace);
+      if (!normalizedAccount || !normalizedNamespace) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid shared blob lookup parameters.');
+      }
+      const result = await request(
+        'getBlobMeta',
+        { accountPubkey: normalizedAccount, namespace: normalizedNamespace },
+        optionsArg,
+      );
+      if (!result.meta) return null;
+      const meta = parseSharedLoginBlobMeta(result.meta);
+      if (!meta || meta.accountPubkey !== normalizedAccount || meta.namespace !== normalizedNamespace) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned invalid blob metadata.');
+      }
+      return meta;
+    },
+
+    async getBlob(accountPubkey, namespace, optionsArg = {}): Promise<SharedLoginBlobReadResult | null> {
+      const normalizedAccount = normalizeSharedLoginPubkey(accountPubkey);
+      const normalizedNamespace = normalizeBlobNamespace(namespace);
+      if (!normalizedAccount || !normalizedNamespace) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid shared blob read parameters.');
+      }
+      const result = await request(
+        'getBlob',
+        { accountPubkey: normalizedAccount, namespace: normalizedNamespace },
+        optionsArg,
+      );
+      if (!result.meta) return null;
+      const meta = parseSharedLoginBlobMeta(result.meta);
+      const bytes = toBoundedBlobBytes(result.bytes, MAX_SHARED_LOGIN_BLOB_BYTES);
+      if (
+        !meta
+        || !bytes
+        || meta.accountPubkey !== normalizedAccount
+        || meta.namespace !== normalizedNamespace
+        || bytes.byteLength !== meta.byteLength
+      ) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid blob payload.');
+      }
+      const buffer = result.bytes instanceof ArrayBuffer
+        ? result.bytes
+        : toTransferableArrayBuffer(bytes);
+      return { meta, bytes: buffer };
+    },
+
+    async putBlob(input, optionsArg = {}): Promise<{ stored: boolean; meta: SharedLoginBlobMeta | null }> {
+      const normalizedAccount = normalizeSharedLoginPubkey(input.accountPubkey);
+      const normalizedNamespace = normalizeBlobNamespace(input.namespace);
+      const source = normalizeBlobSource(input.source);
+      const digest = normalizeSharedLoginPubkey(input.digest);
+      const bytesSha256 = normalizeSharedLoginPubkey(input.bytesSha256);
+      const graphRoot = input.graphRoot !== undefined
+        ? normalizeSharedLoginPubkey(input.graphRoot)
+        : undefined;
+      const primaryBytes = toBoundedBlobBytes(input.bytes, MAX_SHARED_LOGIN_BLOB_BYTES);
+      if (
+        !normalizedAccount
+        || !normalizedNamespace
+        || !source
+        || !digest
+        || !bytesSha256
+        || (input.graphRoot !== undefined && !graphRoot)
+        || !primaryBytes
+      ) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Invalid shared blob payload.');
+      }
+
+      const primaryBuffer = toTransferableArrayBuffer(primaryBytes);
+      const transfer: Transferable[] = [primaryBuffer];
+
+      let fallbackPayload: Record<string, unknown> | undefined;
+      if (input.fallback) {
+        const fbSource = normalizeBlobSource(input.fallback.source);
+        const fbDigest = normalizeSharedLoginPubkey(input.fallback.digest);
+        const fbSha = normalizeSharedLoginPubkey(input.fallback.bytesSha256);
+        const fbGraphRoot = input.fallback.graphRoot !== undefined
+          ? normalizeSharedLoginPubkey(input.fallback.graphRoot)
+          : undefined;
+        const fbBytes = toBoundedBlobBytes(input.fallback.bytes, MAX_SHARED_LOGIN_FALLBACK_BLOB_BYTES);
+        if (fbSource && fbDigest && fbSha && (input.fallback.graphRoot === undefined || fbGraphRoot) && fbBytes) {
+          const fbBuffer = toTransferableArrayBuffer(fbBytes);
+          transfer.push(fbBuffer);
+          fallbackPayload = {
+            source: fbSource,
+            ...(fbGraphRoot ? { graphRoot: fbGraphRoot } : {}),
+            digest: fbDigest,
+            bytesSha256: fbSha,
+            updatedAt: Number.isFinite(input.fallback.updatedAt) ? input.fallback.updatedAt : Date.now(),
+            bytes: fbBuffer,
+          };
+        }
+      }
+
+      const result = await request(
+        'putBlob',
+        {
+          accountPubkey: normalizedAccount,
+          namespace: normalizedNamespace,
+          source,
+          ...(graphRoot ? { graphRoot } : {}),
+          digest,
+          bytesSha256,
+          updatedAt: Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now(),
+          bytes: primaryBuffer,
+          ...(fallbackPayload ? { fallback: fallbackPayload } : {}),
+        },
+        { ...optionsArg, transfer },
+      );
+      const meta = result.meta ? parseSharedLoginBlobMeta(result.meta) : null;
+      return { stored: result.stored === true && Boolean(meta), meta };
     },
 
     destroy(): void {
@@ -1183,6 +1436,7 @@ export interface SharedLoginBridgeHostWindow {
 
 export interface SharedLoginBridgeHostOptions {
   vault: SharedLoginVault;
+  blobStore?: SharedLoginBlobStore;
   allowedOrigins?: readonly string[];
   win?: SharedLoginBridgeHostWindow;
 }
@@ -1194,27 +1448,33 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
   const hostWindow: SharedLoginBridgeHostWindow | null = options.win
     ?? (typeof window !== 'undefined' ? (window as unknown as SharedLoginBridgeHostWindow) : null);
 
-  async function dispatch(
+  async function dispatchWithTransfer(
     request: SharedLoginBridgeRequest,
     callerOrigin: string,
-  ): Promise<SharedLoginBridgeResponse> {
+  ): Promise<{ response: SharedLoginBridgeResponse; transfer: Transferable[] }> {
     const id = request.id;
     try {
       switch (request.method) {
         case 'ping':
           return {
-            protocol: SHARED_LOGIN_PROTOCOL,
-            id,
-            ok: true,
-            result: { version: 1 },
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { version: 1 },
+            },
+            transfer: [],
           };
         case 'listAccounts': {
           const accounts = await options.vault.listPublicAccounts();
           return {
-            protocol: SHARED_LOGIN_PROTOCOL,
-            id,
-            ok: true,
-            result: { accounts },
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { accounts },
+            },
+            transfer: [],
           };
         }
         case 'createAccount': {
@@ -1225,10 +1485,13 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
             createdByOrigin: callerOrigin,
           });
           return {
-            protocol: SHARED_LOGIN_PROTOCOL,
-            id,
-            ok: true,
-            result: { account },
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { account },
+            },
+            transfer: [],
           };
         }
         case 'updateAccountMetadata': {
@@ -1240,10 +1503,13 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
             name: typeof params.name === 'string' ? params.name : undefined,
           });
           return {
-            protocol: SHARED_LOGIN_PROTOCOL,
-            id,
-            ok: true,
-            result: { account },
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { account },
+            },
+            transfer: [],
           };
         }
         case 'getPublicKey': {
@@ -1257,10 +1523,13 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
               throw new SharedLoginError('ACCOUNT_NOT_FOUND', 'Selected shared identity was not found.');
             }
             return {
-              protocol: SHARED_LOGIN_PROTOCOL,
-              id,
-              ok: true,
-              result: { pubkey: requested },
+              response: {
+                protocol: SHARED_LOGIN_PROTOCOL,
+                id,
+                ok: true,
+                result: { pubkey: requested },
+              },
+              transfer: [],
             };
           }
           const accounts = await options.vault.listPublicAccounts();
@@ -1269,10 +1538,13 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
             throw new SharedLoginError('NO_ACCOUNT', 'No shared identity exists yet.');
           }
           return {
-            protocol: SHARED_LOGIN_PROTOCOL,
-            id,
-            ok: true,
-            result: { pubkey: latest.pubkey },
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { pubkey: latest.pubkey },
+            },
+            transfer: [],
           };
         }
         case 'signEvent': {
@@ -1285,10 +1557,132 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
             params.event as EventTemplate,
           );
           return {
-            protocol: SHARED_LOGIN_PROTOCOL,
-            id,
-            ok: true,
-            result: { event: signed },
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { event: signed },
+            },
+            transfer: [],
+          };
+        }
+        case 'getBlobMeta': {
+          const params = request.params ?? {};
+          const accountPubkey = normalizeSharedLoginPubkey(params.accountPubkey);
+          const namespace = normalizeBlobNamespace(params.namespace);
+          if (!accountPubkey || !namespace) {
+            throw new SharedLoginError('INVALID_REQUEST', 'Invalid shared blob lookup parameters.');
+          }
+          const meta = options.blobStore
+            ? await options.blobStore.getMeta(accountPubkey, namespace)
+            : null;
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { meta },
+            },
+            transfer: [],
+          };
+        }
+        case 'getBlob': {
+          const params = request.params ?? {};
+          const accountPubkey = normalizeSharedLoginPubkey(params.accountPubkey);
+          const namespace = normalizeBlobNamespace(params.namespace);
+          if (!accountPubkey || !namespace) {
+            throw new SharedLoginError('INVALID_REQUEST', 'Invalid shared blob read parameters.');
+          }
+          const found = options.blobStore
+            ? await options.blobStore.get(accountPubkey, namespace)
+            : null;
+          if (!found) {
+            return {
+              response: {
+                protocol: SHARED_LOGIN_PROTOCOL,
+                id,
+                ok: true,
+                result: { meta: null },
+              },
+              transfer: [],
+            };
+          }
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { meta: found.meta, bytes: found.bytes },
+            },
+            transfer: [found.bytes],
+          };
+        }
+        case 'putBlob': {
+          const params = request.params ?? {};
+          const accountPubkey = normalizeSharedLoginPubkey(params.accountPubkey);
+          const namespace = normalizeBlobNamespace(params.namespace);
+          const source = normalizeBlobSource(params.source);
+          const digest = normalizeSharedLoginPubkey(params.digest);
+          const bytesSha256 = normalizeSharedLoginPubkey(params.bytesSha256);
+          const graphRoot = params.graphRoot !== undefined
+            ? normalizeSharedLoginPubkey(params.graphRoot)
+            : undefined;
+          const primaryBytes = toBoundedBlobBytes(params.bytes, MAX_SHARED_LOGIN_BLOB_BYTES);
+          if (
+            !accountPubkey
+            || !namespace
+            || !source
+            || !digest
+            || !bytesSha256
+            || (params.graphRoot !== undefined && !graphRoot)
+            || !primaryBytes
+          ) {
+            throw new SharedLoginError('INVALID_REQUEST', 'Invalid shared blob payload.');
+          }
+          let fallback: SharedLoginBlobFallbackInput | undefined;
+          if (params.fallback && typeof params.fallback === 'object') {
+            const fb = params.fallback as Record<string, unknown>;
+            const fbSource = normalizeBlobSource(fb.source);
+            const fbDigest = normalizeSharedLoginPubkey(fb.digest);
+            const fbSha = normalizeSharedLoginPubkey(fb.bytesSha256);
+            const fbGraphRoot = fb.graphRoot !== undefined
+              ? normalizeSharedLoginPubkey(fb.graphRoot)
+              : undefined;
+            const fbBytes = toBoundedBlobBytes(fb.bytes, MAX_SHARED_LOGIN_FALLBACK_BLOB_BYTES);
+            if (fbSource && fbDigest && fbSha && (fb.graphRoot === undefined || fbGraphRoot) && fbBytes) {
+              fallback = {
+                source: fbSource,
+                ...(fbGraphRoot ? { graphRoot: fbGraphRoot } : {}),
+                digest: fbDigest,
+                bytesSha256: fbSha,
+                updatedAt: typeof fb.updatedAt === 'number' && Number.isFinite(fb.updatedAt) ? fb.updatedAt : Date.now(),
+                bytes: fbBytes,
+              };
+            }
+          }
+          const storedMeta = options.blobStore
+            ? await options.blobStore.put({
+                accountPubkey,
+                namespace,
+                source,
+                ...(graphRoot ? { graphRoot } : {}),
+                digest,
+                bytesSha256,
+                updatedAt: typeof params.updatedAt === 'number' && Number.isFinite(params.updatedAt)
+                  ? params.updatedAt
+                  : Date.now(),
+                bytes: primaryBytes,
+                ...(fallback ? { fallback } : {}),
+              })
+            : null;
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { stored: Boolean(storedMeta), meta: storedMeta },
+            },
+            transfer: [],
           };
         }
         default:
@@ -1298,12 +1692,22 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
       const code = error instanceof SharedLoginError ? error.code : 'SIGNING_FAILED';
       const message = error instanceof SharedLoginError ? error.message : 'Shared login request failed.';
       return {
-        protocol: SHARED_LOGIN_PROTOCOL,
-        id,
-        ok: false,
-        error: { code, message },
+        response: {
+          protocol: SHARED_LOGIN_PROTOCOL,
+          id,
+          ok: false,
+          error: { code, message },
+        },
+        transfer: [],
       };
     }
+  }
+
+  async function dispatch(
+    request: SharedLoginBridgeRequest,
+    callerOrigin: string,
+  ): Promise<SharedLoginBridgeResponse> {
+    return (await dispatchWithTransfer(request, callerOrigin)).response;
   }
 
   function onMessage(event: MessageEvent): void {
@@ -1318,13 +1722,19 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
     if (typeof data.id !== 'string' || !data.id || typeof data.method !== 'string') return;
 
     const callerOrigin = event.origin;
-    const replyTarget = event.source as { postMessage?: (message: unknown, targetOrigin: string) => void } | null;
+    const replyTarget = event.source as {
+      postMessage?: (message: unknown, targetOrigin: string, transfer?: Transferable[]) => void;
+    } | null;
     const postReply = replyTarget?.postMessage;
     if (typeof postReply !== 'function') return;
 
-    void dispatch(data as SharedLoginBridgeRequest, callerOrigin).then((response) => {
+    void dispatchWithTransfer(data as SharedLoginBridgeRequest, callerOrigin).then(({ response, transfer }) => {
       try {
-        postReply.call(replyTarget, response, callerOrigin);
+        if (transfer.length > 0) {
+          postReply.call(replyTarget, response, callerOrigin, transfer);
+        } else {
+          postReply.call(replyTarget, response, callerOrigin);
+        }
       } catch {
         // Parent frame navigated away before response could be posted.
       }

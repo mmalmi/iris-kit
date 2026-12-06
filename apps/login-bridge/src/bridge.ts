@@ -2,6 +2,7 @@ import {
   createSharedLoginBridgeHost,
   DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS,
 } from '../../../packages/identity/src/sharedLogin.ts';
+import { createBrowserSharedLoginBlobStore } from './blobStore.ts';
 import { createBrowserSharedLoginVault } from './vaultStore.ts';
 
 function resolveAllowedOrigins(): readonly string[] {
@@ -17,8 +18,10 @@ function resolveAllowedOrigins(): readonly string[] {
 }
 
 const vault = createBrowserSharedLoginVault();
+const blobStore = createBrowserSharedLoginBlobStore();
 const host = createSharedLoginBridgeHost({
   vault,
+  blobStore,
   allowedOrigins: resolveAllowedOrigins(),
 });
 host.start();

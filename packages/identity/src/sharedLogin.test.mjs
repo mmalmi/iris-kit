@@ -40,7 +40,7 @@ function createMemoryVault() {
   });
 }
 
-function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, tamperResponse }) {
+function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, blobStore, tamperResponse }) {
   const appListeners = new Set();
   const bridgeListeners = new Set();
   const postedToBridge = [];
@@ -53,8 +53,8 @@ function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, 
     removeEventListener(type, listener) {
       if (type === 'message') appListeners.delete(listener);
     },
-    postMessage(data, targetOrigin) {
-      postedToApp.push({ data, targetOrigin });
+    postMessage(data, targetOrigin, transfer) {
+      postedToApp.push({ data, targetOrigin, transfer });
       if (targetOrigin !== appOrigin && targetOrigin !== '*') return;
       const delivered = tamperResponse ? tamperResponse(structuredClone(data)) : structuredClone(data);
       queueMicrotask(() => {
@@ -73,8 +73,8 @@ function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, 
     removeEventListener(type, listener) {
       if (type === 'message') bridgeListeners.delete(listener);
     },
-    postMessage(data, targetOrigin) {
-      postedToBridge.push({ data, targetOrigin });
+    postMessage(data, targetOrigin, transfer) {
+      postedToBridge.push({ data, targetOrigin, transfer });
       if (targetOrigin !== signerOrigin && targetOrigin !== '*') return;
       queueMicrotask(() => {
         for (const listener of [...bridgeListeners]) {
@@ -86,6 +86,7 @@ function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, 
 
   const host = createSharedLoginBridgeHost({
     vault,
+    blobStore,
     allowedOrigins,
     win: iframeWindow,
   });
@@ -345,4 +346,97 @@ test('verifySharedLoginSignedEvent rejects mutated content and invalid signature
     () => verifySharedLoginSignedEvent({ ...signed, sig: '0'.repeat(128) }, pk, draft),
     SharedLoginError,
   );
+});
+
+test('opaque shared blob store supports putBlob, metadata-first getBlobMeta, and zero-copy getBlob over the single bridge', async (t) => {
+  const vault = createMemoryVault();
+  const alice = await vault.createIdentity({ name: 'Alice' });
+  const records = new Map();
+  const blobStore = {
+    async getMeta(accountPubkey, namespace) {
+      return records.get(`${namespace}:${accountPubkey}`)?.meta ?? null;
+    },
+    async get(accountPubkey, namespace) {
+      const entry = records.get(`${namespace}:${accountPubkey}`);
+      if (!entry) return null;
+      const copy = new Uint8Array(entry.bytes.byteLength);
+      copy.set(entry.bytes);
+      return { meta: entry.meta, bytes: copy.buffer };
+    },
+    async put(input) {
+      const bytes = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const meta = {
+        accountPubkey: input.accountPubkey,
+        namespace: input.namespace,
+        source: input.source,
+        ...(input.graphRoot ? { graphRoot: input.graphRoot } : {}),
+        digest: input.digest,
+        bytesSha256: input.bytesSha256,
+        byteLength: copy.byteLength,
+        updatedAt: input.updatedAt,
+      };
+      records.set(`${input.namespace}:${input.accountPubkey}`, { meta, bytes: copy });
+      return meta;
+    },
+  };
+
+  const pair = createMockWindowPair({
+    appOrigin: 'https://video.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
+    vault,
+    blobStore,
+  });
+  t.after(() => pair.stopHost());
+
+  const client = createSharedLoginClient({
+    origin: 'https://login.iris.to',
+    win: pair.appWindow,
+    doc: pair.doc,
+  });
+  t.after(() => client.destroy());
+
+  assert.equal(await client.getBlobMeta(alice.pubkey, 'social-graph'), null);
+  assert.equal(await client.getBlob(alice.pubkey, 'social-graph'), null);
+
+  const payload = new Uint8Array([4, 10, 20, 30, 40]);
+  const root = '4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0';
+  const digest = 'a'.repeat(64);
+  const sha = 'b'.repeat(64);
+
+  const stored = await client.putBlob({
+    accountPubkey: alice.pubkey,
+    namespace: 'social-graph',
+    source: 'iris-social:worker-social-graph',
+    graphRoot: root,
+    digest,
+    bytesSha256: sha,
+    updatedAt: 1_700_000_000_000,
+    bytes: payload,
+  });
+  assert.equal(stored.stored, true);
+  assert.equal(stored.meta?.byteLength, payload.byteLength);
+  assert.equal(pair.postedToBridge.at(-1)?.transfer?.length, 1);
+
+  const meta = await client.getBlobMeta(alice.pubkey, 'social-graph');
+  assert.deepEqual(meta, {
+    accountPubkey: alice.pubkey,
+    namespace: 'social-graph',
+    source: 'iris-social:worker-social-graph',
+    graphRoot: root,
+    digest,
+    bytesSha256: sha,
+    byteLength: payload.byteLength,
+    updatedAt: 1_700_000_000_000,
+  });
+  assert.equal(pair.postedToApp.at(-1)?.transfer, undefined);
+
+  const read = await client.getBlob(alice.pubkey, 'social-graph');
+  assert.ok(read);
+  assert.equal(read.meta.digest, digest);
+  assert.deepEqual(new Uint8Array(read.bytes), payload);
+  assert.equal(pair.postedToApp.at(-1)?.transfer?.length, 1);
+  assert.equal(pair.appendedFrames.length, 1);
 });

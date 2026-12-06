@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import worker from '../scripts/https-static-assets-worker.mjs';
 
@@ -65,4 +66,11 @@ test('assets are immutable same-origin and unknown paths return 404', async () =
 
   const unknown = await worker.fetch(new Request('https://login.iris.to/anything-else'), env);
   assert.equal(unknown.status, 404);
+});
+
+test('recovery form on login.iris.to does not ask for a display name', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="import-nsec"'));
+  assert.equal(html.includes('Display name'), false);
+  assert.equal(html.includes('id="import-name"'), false);
 });
