@@ -30,8 +30,36 @@ const SAFE_BLOB_MIME_TYPES = new Set([
 const VIDEO_EXTENSIONS = new Set(['.m4v', '.mov', '.mp4', '.webm']);
 const AUDIO_EXTENSIONS = new Set(['.aac', '.m4a', '.mp3', '.oga', '.ogg', '.wav']);
 
+const MIME_TYPES: Record<string, string> = {
+  aac: 'audio/aac',
+  avif: 'image/avif',
+  gif: 'image/gif',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  json: 'application/json',
+  m4a: 'audio/mp4',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  mp4: 'video/mp4',
+  oga: 'audio/ogg',
+  ogg: 'audio/ogg',
+  pdf: 'application/pdf',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  txt: 'text/plain',
+  wav: 'audio/wav',
+  webm: 'video/webm',
+  webp: 'image/webp',
+};
+
 const YOUTUBE_VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
 const YOUTUBE_PLAYLIST_ID = /^[a-zA-Z0-9_-]{10,64}$/;
+const HTTP_PREFIX_RE = /^https?:\/\//i;
+const PATH_EXT_RE = /\.[a-z0-9]+$/i;
+const HASHTREE_ATTACHMENT_RE = /^(nhash1[a-z0-9]+)\/(.+)$/i;
+const HASH_FILENAME_RE = /^([0-9a-f]{64})(?:\.[a-z0-9]+)?$/i;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 const MAX_IMETA_FALLBACK_URLS = 8;
 const MAX_IMETA_FALLBACK_URL_LENGTH = 2_048;
@@ -52,38 +80,64 @@ export type NoteEmbed = NoteEmbedMediaMetadata & (
   | { kind: 'file'; url: string; filename: string; isHashtree: true; label?: string }
 );
 
+function countChar(str: string, end: number, charCode: number): number {
+  let count = 0;
+  for (let i = 0; i < end; i += 1) {
+    if (str.charCodeAt(i) === charCode) count += 1;
+  }
+  return count;
+}
+
 export function trimUrlTrailingPunctuation(raw: string): { url: string; trailing: string } {
-  let url = raw;
-  let trailing = '';
-  while (url.length > 0) {
-    const last = url[url.length - 1]!;
+  let end = raw.length;
+  let openParens = -1;
+  let closeParens = -1;
+  let openBrackets = -1;
+  let closeBrackets = -1;
+
+  while (end > 0) {
+    const code = raw.charCodeAt(end - 1);
+    // '.' 46, ',' 44, ';' 59, ':' 58, '!' 33, '?' 63
     if (
-      last === '.'
-      || last === ','
-      || last === ';'
-      || last === ':'
-      || last === '!'
-      || last === '?'
+      code === 46
+      || code === 44
+      || code === 59
+      || code === 58
+      || code === 33
+      || code === 63
     ) {
-      trailing = last + trailing;
-      url = url.slice(0, -1);
-    } else if (
-      last === ')'
-      && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)
-    ) {
-      trailing = last + trailing;
-      url = url.slice(0, -1);
-    } else if (
-      last === ']'
-      && (url.match(/\[/g)?.length ?? 0) < (url.match(/\]/g)?.length ?? 0)
-    ) {
-      trailing = last + trailing;
-      url = url.slice(0, -1);
+      end -= 1;
+    } else if (code === 41) { // ')'
+      if (openParens < 0) {
+        openParens = countChar(raw, end, 40);
+        closeParens = countChar(raw, end, 41);
+      }
+      if (openParens < closeParens) {
+        closeParens -= 1;
+        end -= 1;
+      } else {
+        break;
+      }
+    } else if (code === 93) { // ']'
+      if (openBrackets < 0) {
+        openBrackets = countChar(raw, end, 91);
+        closeBrackets = countChar(raw, end, 93);
+      }
+      if (openBrackets < closeBrackets) {
+        closeBrackets -= 1;
+        end -= 1;
+      } else {
+        break;
+      }
     } else {
       break;
     }
   }
-  return { url, trailing };
+
+  if (end === raw.length) {
+    return { url: raw, trailing: '' };
+  }
+  return { url: raw.slice(0, end), trailing: raw.slice(end) };
 }
 
 export function trimTrailingPunctuation(raw: string): string {
@@ -91,16 +145,17 @@ export function trimTrailingPunctuation(raw: string): string {
 }
 
 export function isExternalHttpUrl(raw: string): boolean {
-  return /^https?:\/\//i.test(raw.trim());
+  return HTTP_PREFIX_RE.test(raw.trim());
 }
 
 export function safeExternalUrl(raw: string): URL | null {
-  if (!isExternalHttpUrl(raw)) {
+  const trimmed = raw.trim();
+  if (!HTTP_PREFIX_RE.test(trimmed)) {
     return null;
   }
 
   try {
-    const url = new URL(raw.trim());
+    const url = new URL(trimmed);
     if (
       (url.protocol !== 'https:' && url.protocol !== 'http:')
       || !url.hostname
@@ -116,8 +171,13 @@ export function safeExternalUrl(raw: string): URL | null {
 }
 
 export function extensionForUrl(url: URL): string {
-  const match = url.pathname.toLowerCase().match(/\.[a-z0-9]+$/);
-  return match?.[0] ?? '';
+  const pathname = url.pathname;
+  const dot = pathname.lastIndexOf('.');
+  if (dot < 0 || dot < pathname.lastIndexOf('/')) {
+    return '';
+  }
+  const ext = pathname.slice(dot);
+  return PATH_EXT_RE.test(ext) ? ext.toLowerCase() : '';
 }
 
 export function isImageExtension(extension: string): boolean {
@@ -154,8 +214,13 @@ export function parseHashtreeAttachment(
   raw: string,
 ): { nhash: string; path: string; filename: string } | null {
   const trimmed = raw.trim();
+  const c0 = trimmed.charCodeAt(0);
+  // Fast exit: must start with 'h'/'H' (htree://) or 'n'/'N' (nhash1)
+  if (c0 !== 104 && c0 !== 72 && c0 !== 110 && c0 !== 78) {
+    return null;
+  }
   const cleaned = trimmed.startsWith('htree://') ? trimmed.slice('htree://'.length) : trimmed;
-  const match = cleaned.match(/^(nhash1[a-z0-9]+)\/(.+)$/i);
+  const match = HASHTREE_ATTACHMENT_RE.exec(cleaned);
   if (!match) {
     return null;
   }
@@ -185,31 +250,10 @@ export function buildHashtreeAttachmentUrl(nhash: string, fileName = 'file'): st
 }
 
 export function getMimeType(filename: string): string {
-  const extension = filename.split('.').pop()?.toLowerCase();
-  const mimeTypes: Record<string, string> = {
-    aac: 'audio/aac',
-    avif: 'image/avif',
-    gif: 'image/gif',
-    jpeg: 'image/jpeg',
-    jpg: 'image/jpeg',
-    json: 'application/json',
-    m4a: 'audio/mp4',
-    m4v: 'video/x-m4v',
-    mov: 'video/quicktime',
-    mp3: 'audio/mpeg',
-    mp4: 'video/mp4',
-    oga: 'audio/ogg',
-    ogg: 'audio/ogg',
-    pdf: 'application/pdf',
-    png: 'image/png',
-    svg: 'image/svg+xml',
-    txt: 'text/plain',
-    wav: 'audio/wav',
-    webm: 'video/webm',
-    webp: 'image/webp',
-  };
-
-  return mimeTypes[extension ?? ''] ?? 'application/octet-stream';
+  const dot = filename.lastIndexOf('.');
+  if (dot < 0) return 'application/octet-stream';
+  const extension = filename.slice(dot + 1).toLowerCase();
+  return MIME_TYPES[extension] ?? 'application/octet-stream';
 }
 
 export function parseHashAddressedMediaUrl(
@@ -232,7 +276,7 @@ export function parseHashAddressedMediaUrl(
     return null;
   }
 
-  const match = filename.match(/^([0-9a-f]{64})(?:\.[a-z0-9]+)?$/i);
+  const match = HASH_FILENAME_RE.exec(filename);
   if (!match) {
     return null;
   }
@@ -246,30 +290,34 @@ export function parseHashAddressedMediaUrl(
 
 export function detectYouTubeEmbedUrl(url: URL): string | null {
   const hostname = url.hostname.toLowerCase();
+  if (
+    hostname !== 'youtu.be'
+    && hostname !== 'www.youtu.be'
+    && hostname !== 'youtube.com'
+    && hostname !== 'www.youtube.com'
+    && hostname !== 'm.youtube.com'
+    && hostname !== 'music.youtube.com'
+  ) {
+    return null;
+  }
+
   const parts = url.pathname.split('/').filter(Boolean);
   let videoCandidate: string | null = null;
   let playlistCandidate: string | null = null;
 
   if (hostname === 'youtu.be' || hostname === 'www.youtu.be') {
     videoCandidate = parts.length === 1 ? (parts[0] ?? null) : null;
+  } else if (parts.length === 1 && parts[0] === 'watch') {
+    videoCandidate = url.searchParams.get('v');
+  } else if (parts.length === 1 && parts[0] === 'playlist') {
+    playlistCandidate = url.searchParams.get('list');
+  } else if (parts.length === 2 && parts[0] === 'embed' && parts[1] === 'videoseries') {
+    playlistCandidate = url.searchParams.get('list');
   } else if (
-    hostname === 'youtube.com'
-    || hostname === 'www.youtube.com'
-    || hostname === 'm.youtube.com'
-    || hostname === 'music.youtube.com'
+    parts.length === 2
+    && (parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live')
   ) {
-    if (parts.length === 1 && parts[0] === 'watch') {
-      videoCandidate = url.searchParams.get('v');
-    } else if (parts.length === 1 && parts[0] === 'playlist') {
-      playlistCandidate = url.searchParams.get('list');
-    } else if (parts.length === 2 && parts[0] === 'embed' && parts[1] === 'videoseries') {
-      playlistCandidate = url.searchParams.get('list');
-    } else if (
-      parts.length === 2
-      && (parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live')
-    ) {
-      videoCandidate = parts[1] ?? null;
-    }
+    videoCandidate = parts[1] ?? null;
   }
 
   if (videoCandidate && YOUTUBE_VIDEO_ID.test(videoCandidate)) {
@@ -288,7 +336,7 @@ export function formatLinkLabel(
   options?: { maxLength?: number; stripWww?: boolean },
 ): string {
   const maxLength = Math.max(8, options?.maxLength ?? 48);
-  let label = rawUrl.replace(/^https?:\/\//i, '');
+  let label = rawUrl.replace(HTTP_PREFIX_RE, '');
   if (options?.stripWww) {
     label = label.replace(/^www\./i, '');
   }
@@ -303,9 +351,12 @@ function appendImetaField(fields: Map<string, string[]>, key: string, value: str
   if (!value) {
     return;
   }
-  const values = fields.get(key) ?? [];
-  values.push(value);
-  fields.set(key, values);
+  const values = fields.get(key);
+  if (values) {
+    values.push(value);
+  } else {
+    fields.set(key, [value]);
+  }
 }
 
 /**
@@ -346,7 +397,7 @@ export function extractImetaMediaMetadata(fields: Map<string, string[]>): NoteEm
   const sha256 = fields
     .get('x')
     ?.map((value) => value.trim())
-    .find((value) => /^[0-9a-f]{64}$/i.test(value))
+    .find((value) => SHA256_HEX_RE.test(value))
     ?.toLowerCase();
   const fallbackUrls: string[] = [];
   const seen = new Set<string>();
@@ -386,49 +437,18 @@ export function extractImetaMediaMetadata(fields: Map<string, string[]>): NoteEm
   };
 }
 
-export function createNoteEmbedFromUrl(raw: string): NoteEmbed | null {
-  const trimmed = trimTrailingPunctuation(raw);
-  const hashtreeAttachment = parseHashtreeAttachment(trimmed);
-  if (hashtreeAttachment) {
-    const filename = hashtreeAttachment.filename;
-    const extension = filename.match(/\.[a-z0-9]+$/i)?.[0]?.toLowerCase() ?? '';
-
-    if (isSafeBlobImageExtension(extension)) {
-      return { kind: 'image', url: trimmed, isHashtree: true, filename };
-    }
-
-    if (isVideoExtension(extension)) {
-      return { kind: 'video', url: trimmed, isHashtree: true, filename };
-    }
-
-    if (isAudioExtension(extension)) {
-      return { kind: 'audio', url: trimmed, isHashtree: true, filename };
-    }
-
-    return {
-      kind: 'file',
-      url: trimmed,
-      filename,
-      isHashtree: true,
-    };
-  }
-
-  const url = safeExternalUrl(trimmed);
-  if (!url) {
-    return null;
-  }
-
+export function createNoteEmbedFromParsedUrl(trimmed: string, url: URL): NoteEmbed | null {
   const extension = extensionForUrl(url);
-  if (isImageExtension(extension)) {
-    return { kind: 'image', url: trimmed };
-  }
-
-  if (isVideoExtension(extension)) {
-    return { kind: 'video', url: trimmed };
-  }
-
-  if (isAudioExtension(extension)) {
-    return { kind: 'audio', url: trimmed };
+  if (extension) {
+    if (IMAGE_EXTENSIONS.has(extension)) {
+      return { kind: 'image', url: trimmed };
+    }
+    if (VIDEO_EXTENSIONS.has(extension)) {
+      return { kind: 'video', url: trimmed };
+    }
+    if (AUDIO_EXTENSIONS.has(extension)) {
+      return { kind: 'audio', url: trimmed };
+    }
   }
 
   const youtubeEmbedUrl = detectYouTubeEmbedUrl(url);
@@ -444,6 +464,40 @@ export function createNoteEmbedFromUrl(raw: string): NoteEmbed | null {
   return null;
 }
 
+export function createNoteEmbedFromUrl(raw: string): NoteEmbed | null {
+  const trimmed = trimTrailingPunctuation(raw);
+  const hashtreeAttachment = parseHashtreeAttachment(trimmed);
+  if (hashtreeAttachment) {
+    const filename = hashtreeAttachment.filename;
+    const extension = PATH_EXT_RE.exec(filename)?.[0]?.toLowerCase() ?? '';
+
+    if (SAFE_BLOB_IMAGE_EXTENSIONS.has(extension)) {
+      return { kind: 'image', url: trimmed, isHashtree: true, filename };
+    }
+
+    if (VIDEO_EXTENSIONS.has(extension)) {
+      return { kind: 'video', url: trimmed, isHashtree: true, filename };
+    }
+
+    if (AUDIO_EXTENSIONS.has(extension)) {
+      return { kind: 'audio', url: trimmed, isHashtree: true, filename };
+    }
+
+    return {
+      kind: 'file',
+      url: trimmed,
+      filename,
+      isHashtree: true,
+    };
+  }
+
+  const url = safeExternalUrl(trimmed);
+  if (!url) {
+    return null;
+  }
+  return createNoteEmbedFromParsedUrl(trimmed, url);
+}
+
 export function createNoteEmbedFromImeta(tag: readonly string[]): NoteEmbed | null {
   if (tag[0]?.toLowerCase() !== 'imeta') {
     return null;
@@ -457,7 +511,8 @@ export function createNoteEmbedFromImeta(tag: readonly string[]): NoteEmbed | nu
 
   const url = trimTrailingPunctuation(rawUrl);
   const hashtreeAttachment = parseHashtreeAttachment(url);
-  if (!hashtreeAttachment && !safeExternalUrl(url)) {
+  const parsedExternal = hashtreeAttachment ? null : safeExternalUrl(url);
+  if (!hashtreeAttachment && !parsedExternal) {
     return null;
   }
 
@@ -506,6 +561,8 @@ export function createNoteEmbedFromImeta(tag: readonly string[]): NoteEmbed | nu
     };
   }
 
-  const inferred = createNoteEmbedFromUrl(url);
+  const inferred = parsedExternal
+    ? createNoteEmbedFromParsedUrl(url, parsedExternal)
+    : createNoteEmbedFromUrl(url);
   return inferred ? { ...inferred, ...mediaMetadata, ...(label ? { label } : {}) } : null;
 }

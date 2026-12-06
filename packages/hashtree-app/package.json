@@ -1,8 +1,13 @@
 {
   "name": "@iris/hashtree-app",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "license": "MIT",
   "type": "module",
+  "sideEffects": [
+    "*.svelte",
+    "*.css",
+    "./src/htreeDebug.ts"
+  ],
   "description": "Shared Hashtree app runtime helpers and UI for Iris apps",
   "exports": {
     ".": {
@@ -100,7 +105,8 @@
     }
   },
   "files": [
-    "src"
+    "src",
+    "!src/**/*.test.*"
   ],
   "scripts": {
     "test": "node --test src/*.test.mjs"

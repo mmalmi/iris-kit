@@ -2,7 +2,9 @@ import { encodeNpub } from './bech32.js';
 import {
   HTTP_URL_REGEX,
   NOTE_URL_REGEX,
+  createNoteEmbedFromParsedUrl,
   createNoteEmbedFromUrl,
+  parseHashtreeAttachment,
   safeExternalUrl,
   trimUrlTrailingPunctuation,
   type NoteEmbed,
@@ -75,6 +77,9 @@ export interface TokenizeNostrContentOptions {
   allowTimestamps?: boolean;
 }
 
+const NOTE_URL_SCAN_RE = new RegExp(NOTE_URL_REGEX.source, 'gi');
+const HTTP_URL_SCAN_RE = new RegExp(HTTP_URL_REGEX.source, 'gi');
+const EMOJI_SCAN_RE = new RegExp(CUSTOM_EMOJI_PATTERN.source, 'g');
 const HASHTAG_RE = /(?:^|[\s(])#([\p{L}\p{N}_]+)(?![\p{L}\p{N}_])/gu;
 const UNICODE_LETTER_RE = /\p{L}/u;
 const TIMESTAMP_RE = /(?:^|\s)(\d{1,2}:\d{2}(?::\d{2})?)(?=\s|$)/gm;
@@ -87,7 +92,18 @@ interface CandidateToken {
 }
 
 function parseTimestampSeconds(value: string): number {
-  return value.split(':').map(Number).reduce((total, part) => total * 60 + part, 0);
+  let total = 0;
+  let part = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 58) { // ':'
+      total = total * 60 + part;
+      part = 0;
+    } else {
+      part = part * 10 + (code - 48);
+    }
+  }
+  return total * 60 + part;
 }
 
 /**
@@ -112,34 +128,43 @@ export function tokenizeNostrContent(
   const allowTimestamps = options.allowTimestamps ?? false;
 
   const candidates: CandidateToken[] = [];
-
-  // Rank 0: URLs (including optional htree:// and nhash1.../ attachments)
-  const urlRegex = new RegExp(
-    allowHashtreeAttachments ? NOTE_URL_REGEX.source : HTTP_URL_REGEX.source,
-    'gi',
-  );
   let match: RegExpExecArray | null;
-  while ((match = urlRegex.exec(content)) !== null) {
-    const { url } = trimUrlTrailingPunctuation(match[0]);
-    if (!url) continue;
-    const embed = createNoteEmbedFromUrl(url);
-    if (!embed && !safeExternalUrl(url)) {
-      continue;
+
+  // Rank 0: URLs (fast char guard skips scanning plain-text notes)
+  const mayHaveUrl = content.includes('://')
+    || (allowHashtreeAttachments && (content.includes('nhash1') || content.includes('NHASH1')));
+  if (mayHaveUrl) {
+    const urlRegex = allowHashtreeAttachments ? NOTE_URL_SCAN_RE : HTTP_URL_SCAN_RE;
+    urlRegex.lastIndex = 0;
+    while ((match = urlRegex.exec(content)) !== null) {
+      const { url } = trimUrlTrailingPunctuation(match[0]);
+      if (!url) continue;
+      let embed: NoteEmbed | null = null;
+      if (allowHashtreeAttachments && parseHashtreeAttachment(url)) {
+        embed = createNoteEmbedFromUrl(url);
+      } else {
+        const parsed = safeExternalUrl(url);
+        if (!parsed) continue;
+        embed = createNoteEmbedFromParsedUrl(url, parsed);
+      }
+      candidates.push({
+        start: match.index,
+        end: match.index + url.length,
+        rank: 0,
+        token: { type: 'url', url, raw: url, embed },
+      });
     }
-    candidates.push({
-      start: match.index,
-      end: match.index + url.length,
-      rank: 0,
-      token: { type: 'url', url, raw: url, embed },
-    });
+    urlRegex.lastIndex = 0;
   }
 
   // Rank 1: Nostr references (`nostr:...`, `@npub1...`, `@nprofile1...`, etc.)
-  for (const ref of findNostrReferenceMatches(content, {
+  const refs = findNostrReferenceMatches(content, {
     allowBare: allowBareReferences,
     skipUrls: false, // URL overlap already resolved cleanly by rank 0
     includeEventRefs: true,
-  })) {
+  });
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!;
     const { decoded } = ref;
     if (decoded.type === 'npub') {
       candidates.push({
@@ -222,11 +247,11 @@ export function tokenizeNostrContent(
   }
 
   // Rank 2: NIP-30 custom emoji
-  if (allowCustomEmoji && content.includes(':')) {
+  if (allowCustomEmoji && options.tags && options.tags.length > 0 && content.includes(':')) {
     const emojiMap = extractCustomEmojiMap(options.tags);
     if (emojiMap.size > 0) {
-      const emojiRegex = new RegExp(CUSTOM_EMOJI_PATTERN.source, 'g');
-      while ((match = emojiRegex.exec(content)) !== null) {
+      EMOJI_SCAN_RE.lastIndex = 0;
+      while ((match = EMOJI_SCAN_RE.exec(content)) !== null) {
         const shortcode = match[1]!;
         const url = emojiMap.get(shortcode);
         if (!url) continue;
@@ -237,13 +262,14 @@ export function tokenizeNostrContent(
           token: { type: 'emoji', shortcode, url, raw: match[0] },
         });
       }
+      EMOJI_SCAN_RE.lastIndex = 0;
     }
   }
 
   // Rank 3: Hashtags
   if (allowHashtags && content.includes('#')) {
-    const hashtagRegex = new RegExp(HASHTAG_RE.source, 'gu');
-    while ((match = hashtagRegex.exec(content)) !== null) {
+    HASHTAG_RE.lastIndex = 0;
+    while ((match = HASHTAG_RE.exec(content)) !== null) {
       const tag = match[1]!;
       if (requireHashtagLetter && !UNICODE_LETTER_RE.test(tag)) {
         continue;
@@ -258,12 +284,13 @@ export function tokenizeNostrContent(
         token: { type: 'hashtag', tag, raw },
       });
     }
+    HASHTAG_RE.lastIndex = 0;
   }
 
   // Rank 4: Video timestamps (opt-in)
   if (allowTimestamps && content.includes(':')) {
-    const timestampRegex = new RegExp(TIMESTAMP_RE.source, 'gm');
-    while ((match = timestampRegex.exec(content)) !== null) {
+    TIMESTAMP_RE.lastIndex = 0;
+    while ((match = TIMESTAMP_RE.exec(content)) !== null) {
       const display = match[1]!;
       const offset = match[0].indexOf(display);
       const start = match.index + offset;
@@ -279,35 +306,33 @@ export function tokenizeNostrContent(
         },
       });
     }
+    TIMESTAMP_RE.lastIndex = 0;
   }
 
-  candidates.sort((left, right) => left.start - right.start || left.rank - right.rank);
+  if (candidates.length === 0) {
+    return [{ type: 'text', text: content }];
+  }
+
+  if (candidates.length > 1) {
+    candidates.sort((left, right) => left.start - right.start || left.rank - right.rank);
+  }
 
   const tokens: NostrContentToken[] = [];
-  const pushText = (text: string) => {
-    if (!text) return;
-    const prev = tokens[tokens.length - 1];
-    if (prev && prev.type === 'text') {
-      prev.text += text;
-    } else {
-      tokens.push({ type: 'text', text });
-    }
-  };
-
   let cursor = 0;
-  for (const candidate of candidates) {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
     if (candidate.start < cursor) {
       continue;
     }
     if (candidate.start > cursor) {
-      pushText(content.slice(cursor, candidate.start));
+      tokens.push({ type: 'text', text: content.slice(cursor, candidate.start) });
     }
     tokens.push(candidate.token);
     cursor = candidate.end;
   }
 
   if (cursor < content.length) {
-    pushText(content.slice(cursor));
+    tokens.push({ type: 'text', text: content.slice(cursor) });
   }
 
   return tokens;

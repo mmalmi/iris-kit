@@ -1,8 +1,9 @@
 {
   "name": "@iris/profile-events",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "description": "Edit and compare Nostr profiles and follow lists.",
   "exports": {
     ".": {

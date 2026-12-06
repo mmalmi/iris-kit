@@ -1,4 +1,6 @@
-import { finalizeEvent, getPublicKey, nip19, nip44, verifyEvent, type Event, type EventTemplate as NostrIdentityEventDraft } from 'nostr-tools';
+import * as nip19 from 'nostr-tools/nip19';
+import * as nip44 from 'nostr-tools/nip44';
+import { finalizeEvent, getPublicKey, verifyEvent, type Event, type EventTemplate as NostrIdentityEventDraft } from 'nostr-tools/pure';
 import { privateKeyFromSeedWords, validateWords } from 'nostr-tools/nip06';
 import { normalizeHexPubkey } from './profile.ts';
 

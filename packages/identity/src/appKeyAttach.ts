@@ -1,4 +1,5 @@
-import { generateSecretKey, getPublicKey, nip19, type Event } from 'nostr-tools';
+import * as nip19 from 'nostr-tools/nip19';
+import { generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
 import {
   APP_KEY_WRITER_CAPABILITIES,
   appKeyFacet,

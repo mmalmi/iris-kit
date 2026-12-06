@@ -4,6 +4,7 @@ import {
   DEFAULT_IMGPROXY_CONFIG,
   IMGPROXY_SETTINGS_STORAGE_KEY,
   generateProxyUrl,
+  getCachedImgProxyUrl,
   loadImgProxySettings,
   normalizeImgProxySettings,
   resolveImgProxyUrl,
@@ -66,4 +67,37 @@ test('imgproxy rejects unsafe schemes, protocol-relative URLs, and origin-prefix
     normalizeImgProxySettings({ url: 'javascript:alert(1)', key: 'not-hex', salt: 'abc' }).url,
     DEFAULT_IMGPROXY_CONFIG.url,
   );
+});
+
+test('getCachedImgProxyUrl returns pass-through and cached signed URLs synchronously', async () => {
+  const freshUrl = 'https://cdn.example/sync-cache-check.png';
+  assert.equal(getCachedImgProxyUrl('/local.png'), '/local.png');
+  assert.equal(getCachedImgProxyUrl('data:image/png;base64,abc'), 'data:image/png;base64,abc');
+  assert.equal(getCachedImgProxyUrl('javascript:alert(1)'), '');
+  assert.equal(getCachedImgProxyUrl(freshUrl, { width: 48 }, { enabled: false }), freshUrl);
+  assert.equal(getCachedImgProxyUrl(freshUrl, { width: 48 }), null);
+
+  const signed = await resolveImgProxyUrl(freshUrl, { width: 48 });
+  assert.equal(getCachedImgProxyUrl(freshUrl, { width: 48 }), signed);
+});
+
+test('loadImgProxySettings cache invalidates when underlying storage changes externally', () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+
+  saveImgProxySettings({ url: 'https://proxy-one.example', enabled: true }, storage);
+  const first = loadImgProxySettings(storage);
+  assert.equal(first.url, 'https://proxy-one.example');
+  // Mutating the returned object must not corrupt the cached settings.
+  first.url = 'https://mutated.example';
+  assert.equal(loadImgProxySettings(storage).url, 'https://proxy-one.example');
+
+  // External write directly to storage invalidates the cache immediately.
+  values.set(IMGPROXY_SETTINGS_STORAGE_KEY, JSON.stringify({ url: 'https://proxy-two.example', enabled: false }));
+  const updated = loadImgProxySettings(storage);
+  assert.equal(updated.url, 'https://proxy-two.example');
+  assert.equal(updated.enabled, false);
 });

@@ -294,3 +294,92 @@ test('embeds, imeta, custom emoji, reaction display, and blurhash helpers work c
   });
   assert.deepEqual(extractReactionDisplay('🔥', emojiTags), { kind: 'text', text: '🔥' });
 });
+
+test('decodeBlurhash matches reference spec within 1 LSB across dark, bright, and extreme DC hashes', () => {
+  const digits = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~';
+  const decode83Ref = (s) => {
+    let v = 0;
+    for (let i = 0; i < s.length; i += 1) v = v * 83 + digits.indexOf(s[i]);
+    return v;
+  };
+  const srgbToLin = (v) => {
+    const f = v / 255;
+    return f <= 0.04045 ? f / 12.92 : Math.pow((f + 0.055) / 1.055, 2.4);
+  };
+  const linToSrgb = (v) => {
+    const c = Math.max(0, Math.min(1, v));
+    return c <= 0.0031308
+      ? Math.trunc(c * 12.92 * 255 + 0.5)
+      : Math.trunc((1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255 + 0.5);
+  };
+  const refDecode = (hash, w, h) => {
+    const sizeFlag = decode83Ref(hash[0]);
+    const numY = Math.floor(sizeFlag / 9) + 1;
+    const numX = (sizeFlag % 9) + 1;
+    const maxVal = (decode83Ref(hash[1]) + 1) / 166;
+    const colors = [];
+    for (let i = 0; i < numX * numY; i += 1) {
+      if (i === 0) {
+        const val = decode83Ref(hash.slice(2, 6));
+        colors.push([srgbToLin(val >> 16), srgbToLin((val >> 8) & 255), srgbToLin(val & 255)]);
+      } else {
+        const val = decode83Ref(hash.slice(4 + i * 2, 6 + i * 2));
+        const sp = (q) => {
+          const n = (q - 9) / 9;
+          return Math.sign(n) * n * n * maxVal;
+        };
+        colors.push([sp(Math.floor(val / 361)), sp(Math.floor(val / 19) % 19), sp(val % 19)]);
+      }
+    }
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let j = 0; j < numY; j += 1) {
+          for (let i = 0; i < numX; i += 1) {
+            const basis = Math.cos((Math.PI * x * i) / w) * Math.cos((Math.PI * y * j) / h);
+            const c = colors[i + j * numX];
+            r += c[0] * basis;
+            g += c[1] * basis;
+            b += c[2] * basis;
+          }
+        }
+        const p = 4 * (x + y * w);
+        out[p] = linToSrgb(r);
+        out[p + 1] = linToSrgb(g);
+        out[p + 2] = linToSrgb(b);
+        out[p + 3] = 255;
+      }
+    }
+    return out;
+  };
+
+  for (const hash of [
+    'LEHV6nWB2yk8pyo0adR*.7kCMdnj',
+    'LGF5]+Yk^6#M@-5c,1J5@[or[Q6.',
+    'L00000fQfQfQfQfQfQfQfQfQfQfQ',
+    'L~~~~~fQfQfQfQfQfQfQfQfQfQfQ',
+    'U~TSUA~q~q~q~q~q~q~q~q~q~q~q~q~q~q~q',
+  ]) {
+    const actual = decodeBlurhash(hash, 16, 12);
+    const expected = refDecode(hash, 16, 12);
+    assert.ok(actual);
+    for (let i = 0; i < expected.length; i += 1) {
+      assert.ok(Math.abs(actual[i] - expected[i]) <= 1, `${hash} byte ${i}: ${actual[i]} vs ${expected[i]}`);
+    }
+  }
+  assert.equal(decodeBlurhash('LEHV6nWB2yk8pyo0adR*.7kCMdn!', 16, 12), null);
+});
+
+test('precompiled regex scanners produce identical results across repeated calls and nested parens', () => {
+  const sample = `Hi @${ALICE_NPUB} see https://example.com/a(b(c))). and nostr:${NOTE_REF} #nostr`;
+  const first = tokenizeNostrContent(sample);
+  const second = tokenizeNostrContent(sample);
+  assert.deepEqual(second, first);
+  assert.deepEqual(trimUrlTrailingPunctuation('https://example.com/a(b(c))).'), {
+    url: 'https://example.com/a(b(c))',
+    trailing: ').',
+  });
+});

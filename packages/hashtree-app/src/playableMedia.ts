@@ -54,26 +54,18 @@ export const PREFERRED_PLAYABLE_MEDIA_FILENAMES = [
 const PLAYABLE_MEDIA_EXTENSION_SET = new Set<string>(PLAYABLE_MEDIA_EXTENSIONS);
 const AUDIO_MEDIA_EXTENSION_SET = new Set<string>(AUDIO_MEDIA_EXTENSIONS);
 const VIDEO_MEDIA_EXTENSION_SET = new Set<string>(VIDEO_MEDIA_EXTENSIONS);
+const PREFERRED_PLAYABLE_MEDIA_RANK = new Map<string, number>(
+  PREFERRED_PLAYABLE_MEDIA_FILENAMES.map((name, index) => [name, index]),
+);
+const PLAYABLE_MEDIA_EXTENSION_RANK = new Map<string, number>(
+  PLAYABLE_MEDIA_EXTENSIONS.map((extension, index) => [
+    extension,
+    PREFERRED_PLAYABLE_MEDIA_FILENAMES.length + index,
+  ]),
+);
 
 function normalizeMediaName(name: string): string {
   return name.trim().toLowerCase();
-}
-
-function getMediaPreference(name: string): number {
-  const normalized = normalizeMediaName(name);
-  const preferredIndex = PREFERRED_PLAYABLE_MEDIA_FILENAMES.indexOf(
-    normalized as (typeof PREFERRED_PLAYABLE_MEDIA_FILENAMES)[number],
-  );
-  if (preferredIndex !== -1) {
-    return preferredIndex;
-  }
-
-  const extensionIndex = PLAYABLE_MEDIA_EXTENSIONS.findIndex((extension) => normalized.endsWith(extension));
-  if (extensionIndex !== -1) {
-    return PREFERRED_PLAYABLE_MEDIA_FILENAMES.length + extensionIndex;
-  }
-
-  return Number.POSITIVE_INFINITY;
 }
 
 export function isPlayableMediaFileName(name: string): boolean {
@@ -117,73 +109,110 @@ export function isVideoMediaFileName(name: string): boolean {
 }
 
 export function findPlayableMediaEntry<T extends { name: string }>(entries: T[]): T | undefined {
-  const playableEntries = entries.filter((entry) => isPlayableMediaFileName(entry.name));
-  if (playableEntries.length === 0) {
-    return undefined;
+  let best: T | undefined;
+  let bestRank = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const normalized = normalizeMediaName(entry.name);
+    if (!normalized || normalized.endsWith('/')) {
+      continue;
+    }
+
+    let rank = PREFERRED_PLAYABLE_MEDIA_RANK.get(normalized);
+    if (rank === undefined) {
+      const lastDot = normalized.lastIndexOf('.');
+      const extRank = lastDot !== -1 ? PLAYABLE_MEDIA_EXTENSION_RANK.get(normalized.slice(lastDot)) : undefined;
+      if (extRank !== undefined) {
+        rank = extRank;
+      } else if (normalized.startsWith('video.')) {
+        rank = Number.POSITIVE_INFINITY;
+      } else {
+        continue;
+      }
+    }
+
+    if (
+      best === undefined
+      || rank < bestRank
+      || (rank === bestRank && entry.name.localeCompare(best.name) < 0)
+    ) {
+      best = entry;
+      bestRank = rank;
+    }
   }
 
-  return [...playableEntries].sort((a, b) => {
-    const preferenceDiff = getMediaPreference(a.name) - getMediaPreference(b.name);
-    if (preferenceDiff !== 0) {
-      return preferenceDiff;
-    }
-    return a.name.localeCompare(b.name);
-  })[0];
+  return best;
 }
 
-function readAscii(bytes: Uint8Array, start: number, end: number): string {
-  return String.fromCharCode(...bytes.slice(start, end));
+function hasLowerAscii4(bytes: Uint8Array, limit: number, a: number, b: number, c: number, d: number): boolean {
+  for (let i = 0; i + 3 < limit; i += 1) {
+    if (
+      (bytes[i]! | 32) === a
+      && (bytes[i + 1]! | 32) === b
+      && (bytes[i + 2]! | 32) === c
+      && (bytes[i + 3]! | 32) === d
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function sniffPlayableMediaExtension(bytes: Uint8Array): string | null {
-  if (!bytes.length) return null;
+  const len = bytes.length;
+  if (!len) return null;
 
+  // ISO BMFF: 'ftyp' at offset 4
   if (
-    bytes.length >= 12 &&
-    readAscii(bytes, 4, 8) === 'ftyp'
+    len >= 12
+    && bytes[4] === 0x66
+    && bytes[5] === 0x74
+    && bytes[6] === 0x79
+    && bytes[7] === 0x70
   ) {
-    const brand = readAscii(bytes, 8, 12).toLowerCase();
-    if (brand.startsWith('m4a')) return '.m4a';
-    if (brand.startsWith('qt')) return '.mov';
+    const b0 = bytes[8]! | 32;
+    const b1 = bytes[9]!;
+    const b2 = bytes[10]! | 32;
+    if (b0 === 0x6d && b1 === 0x34 && b2 === 0x61) return '.m4a'; // 'm4a'
+    if (b0 === 0x71 && (b1 | 32) === 0x74) return '.mov'; // 'qt'
     return '.mp4';
   }
 
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x1a &&
-    bytes[1] === 0x45 &&
-    bytes[2] === 0xdf &&
-    bytes[3] === 0xa3
-  ) {
-    const lowerHeader = readAscii(bytes, 0, Math.min(bytes.length, 64)).toLowerCase();
-    return lowerHeader.includes('webm') ? '.webm' : '.mkv';
+  // EBML (WebM / Matroska)
+  if (len >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return hasLowerAscii4(bytes, Math.min(len, 64), 0x77, 0x65, 0x62, 0x6d) ? '.webm' : '.mkv';
   }
 
-  if (bytes.length >= 4 && readAscii(bytes, 0, 4) === 'OggS') {
+  // 'OggS'
+  if (len >= 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
     return '.ogg';
   }
 
-  if (bytes.length >= 4 && readAscii(bytes, 0, 4) === 'fLaC') {
+  // 'fLaC'
+  if (len >= 4 && bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
     return '.flac';
   }
 
+  // 'RIFF' ... 'WAVE'
   if (
-    bytes.length >= 12 &&
-    readAscii(bytes, 0, 4) === 'RIFF' &&
-    readAscii(bytes, 8, 12) === 'WAVE'
+    len >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45
   ) {
     return '.wav';
   }
 
-  if (bytes.length >= 3 && readAscii(bytes, 0, 3) === 'ID3') {
+  // 'ID3'
+  if (len >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
     return '.mp3';
   }
 
-  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) {
+  if (len >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xf6) === 0xf0) {
     return '.aac';
   }
 
-  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) {
+  if (len >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0) {
     return '.mp3';
   }
 

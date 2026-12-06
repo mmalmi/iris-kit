@@ -1,5 +1,13 @@
 # Changelog
 
+## runtime-v0.2.29
+
+- Optimize `@iris/nostr-content` 0.1.1: zero-allocation streaming Bech32/NIP-19 codec, separable 2D IDCT + cached cosine tables + two-zone sRGB LUT + reusable scratch canvas in BlurHash, precompiled regex scanners with plain-text fast paths and lazy URL-range scanning, single-pass URL punctuation trimmer, and single-parse embed detection (`createNoteEmbedFromParsedUrl`).
+- Optimize `@iris/svelte-ui` 0.1.9: add synchronous `getCachedImgProxyUrl` and cache-first `ProxyImg` rendering (eliminating blank-frame flicker on cached/local/pass-through images), cache `loadImgProxySettings` and parsed proxy base URLs, add true LRU (2048 entries) and LUT-based base64url/hex helpers in `imgproxy`, and add a 256-entry SVG URI LRU cache in `Minidenticon`.
+- Optimize `@iris/hashtree-app` 0.2.3: single-pass `Map`-ranked `findPlayableMediaEntry` and zero-allocation magic-byte container sniffing in `playableMedia`.
+- Optimize `@iris/identity` 0.5.4: replace barrel `'nostr-tools'` imports with exact `nostr-tools/*` subpaths (shrinking `apps/login-bridge` `vaultStore` bundle by ~36%) and exclude unexported `dist/*.js` duplicates from the published tarball.
+- Package hygiene across all runtime packages (`@iris/nostr-content` 0.1.1, `@iris/svelte-ui` 0.1.9, `@iris/hashtree-app` 0.2.3, `@iris/identity` 0.5.4, `@iris/profile-events` 0.2.1, `@iris/release-tools` 0.2.1): declare explicit `"sideEffects"` for bundler tree-shaking, exclude `*.test.*` files from packed tarballs, and enforce zero packed test files in `scripts/pack-runtime.mjs`.
+
 ## runtime-v0.2.28
 
 - Release `@iris/hashtree-app` 0.2.2: re-export generic Hashtree browser/SW runtime modules (`swFileBridge`, `swFileRequest`, `swWorkerPort`, `swResponseHeaders`, `sequentialStreamWriter`, `htreeDebug`, `TransportUsageLedger`, `gitignore`, `directory`) from `@hashtree/worker@0.4.43` and `resolvePublishLabels` from `@hashtree/nostr@0.2.16` (`hashtree-ts-runtime-v0.5.74`).

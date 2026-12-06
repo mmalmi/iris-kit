@@ -1,4 +1,6 @@
-import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, verifyEvent, type Event, type EventTemplate } from 'nostr-tools';
+import * as nip19 from 'nostr-tools/nip19';
+import * as nip44 from 'nostr-tools/nip44';
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type Event, type EventTemplate } from 'nostr-tools/pure';
 
 export interface SharedLoginEventSigner {
   readonly method: 'custom';

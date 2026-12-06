@@ -45,6 +45,7 @@ export {
   DEFAULT_IMGPROXY_SETTINGS,
   generateImgProxyUrl,
   generateProxyUrl,
+  getCachedImgProxyUrl,
   IMGPROXY_SETTINGS_STORAGE_KEY,
   loadImgProxySettings,
   normalizeImgProxySettings,

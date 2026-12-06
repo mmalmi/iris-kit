@@ -1,4 +1,5 @@
-import { generateSecretKey, matchFilter, verifyEvent, type Event, type Filter } from 'nostr-tools';
+import { matchFilter, type Filter } from 'nostr-tools/filter';
+import { generateSecretKey, verifyEvent, type Event } from 'nostr-tools/pure';
 import { BunkerSigner, parseBunkerInput, toBunkerURL, type BunkerPointer, type BunkerSignerParams } from 'nostr-tools/nip46';
 import { createNostrIdentitySignerFromNip46, type NostrIdentityEventSigner } from './signers.ts';
 

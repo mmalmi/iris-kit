@@ -45,6 +45,13 @@ for (const entry of packages) {
       throw new Error(`${manifest.name} packs a local dependency: ${name}=${specifier}`);
     }
   }
+  const packedEntries = execFileSync('tar', ['-tzf', packed.filename], { encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean);
+  const testEntries = packedEntries.filter((item) => /\.test\.[^/]+$/.test(item));
+  if (testEntries.length > 0) {
+    throw new Error(`${manifest.name} packs test files: ${testEntries.join(', ')}`);
+  }
   process.stdout.write(`${JSON.stringify({
     name: manifest.name,
     version: manifest.version,

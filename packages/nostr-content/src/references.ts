@@ -33,9 +33,14 @@ const NOSTR_SCHEME_OR_AT_PREFIX_RE =
 
 const NOSTR_ENTITY_BODY =
   '(?:npub1[023456789acdefghjklmnpqrstuvwxyz]{58}|note1[023456789acdefghjklmnpqrstuvwxyz]{58}|(?:nprofile|nevent|naddr)1[023456789acdefghjklmnpqrstuvwxyz]{8,})';
+const NOSTR_MENTION_BODY =
+  '(?:npub1[023456789acdefghjklmnpqrstuvwxyz]{58}|nprofile1[023456789acdefghjklmnpqrstuvwxyz]{8,})';
 
-const PREFIXED_REFERENCE_SOURCE = `(nostr:@?|@)(${NOSTR_ENTITY_BODY})(?![a-z0-9])`;
-const ANY_REFERENCE_SOURCE = `(nostr:@?|@)?(${NOSTR_ENTITY_BODY})(?![a-z0-9])`;
+const PREFIXED_REFERENCE_RE = new RegExp(`(nostr:@?|@)(${NOSTR_ENTITY_BODY})(?![a-z0-9])`, 'gi');
+const ANY_REFERENCE_RE = new RegExp(`(nostr:@?|@)?(${NOSTR_ENTITY_BODY})(?![a-z0-9])`, 'gi');
+const PREFIXED_MENTION_RE = new RegExp(`(nostr:@?|@)(${NOSTR_MENTION_BODY})(?![a-z0-9])`, 'gi');
+const ANY_MENTION_RE = new RegExp(`(nostr:@?|@)?(${NOSTR_MENTION_BODY})(?![a-z0-9])`, 'gi');
+const URL_RANGE_RE = new RegExp(NOTE_URL_REGEX.source, 'gi');
 
 const LOOSE_PREFIXED_PROFILE_MENTION_RE =
   /(?:(?<![a-z0-9_])nostr:@?|(?<![a-z0-9._+/-])@)(?:npub|nprofile)1[a-z0-9]{20,}(?![a-z0-9])/gi;
@@ -50,9 +55,18 @@ const LOOSE_EXTENDED_STRIP_RE =
   /(?:nostr:@?|@)?(?:npub|nsec|note|nprofile|nevent|naddr|nhash)1[a-z0-9]{10,}/gi;
 const LEGACY_TAG_REF_RE = /#\[\d+\]/g;
 
-const INVALID_BEFORE_NOSTR_RE = /[a-z0-9_]/i;
-const INVALID_BEFORE_AT_RE = /[a-z0-9._+-]/i;
-const INVALID_BEFORE_BARE_RE = /[a-z0-9_@:/.-]/i;
+// ASCII left-boundary lookup tables (faster than single-char RegExp.test)
+const INVALID_BEFORE_NOSTR = new Uint8Array(128);
+const INVALID_BEFORE_AT = new Uint8Array(128);
+const INVALID_BEFORE_BARE = new Uint8Array(128);
+for (let c = 0; c < 128; c += 1) {
+  const isAlnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+  if (isAlnum || c === 95) INVALID_BEFORE_NOSTR[c] = 1; // [a-z0-9_]
+  if (isAlnum || c === 46 || c === 95 || c === 43 || c === 45) INVALID_BEFORE_AT[c] = 1; // [a-z0-9._+-]
+  if (isAlnum || c === 95 || c === 64 || c === 58 || c === 47 || c === 46 || c === 45) {
+    INVALID_BEFORE_BARE[c] = 1; // [a-z0-9_@:/.-]
+  }
+}
 
 /**
  * Strip leading `nostr:`, `web+nostr:`, `nostr:@`, or `@` (when directly
@@ -106,15 +120,16 @@ export function parseNostrProfileInput(value: string): DirectProfileReference | 
 }
 
 function collectUrlRanges(text: string): Array<[number, number]> {
-  if (!text.includes('://') && !text.includes('nhash1')) {
+  if (!text.includes('://') && !text.includes('nhash1') && !text.includes('NHASH1')) {
     return [];
   }
   const ranges: Array<[number, number]> = [];
-  const regex = new RegExp(NOTE_URL_REGEX.source, 'gi');
+  URL_RANGE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
+  while ((match = URL_RANGE_RE.exec(text)) !== null) {
     ranges.push([match.index, match.index + match[0].length]);
   }
+  URL_RANGE_RE.lastIndex = 0;
   return ranges;
 }
 
@@ -131,10 +146,8 @@ function overlapsRange(ranges: readonly [number, number][], start: number, end: 
 
 function normalizePrefix(rawPrefix: string | undefined): NostrReferencePrefix {
   if (!rawPrefix) return '';
-  const lower = rawPrefix.toLowerCase();
-  if (lower === 'nostr:') return 'nostr:';
-  if (lower === 'nostr:@') return 'nostr:@';
-  return '@';
+  if (rawPrefix.length === 1) return '@';
+  return rawPrefix.length === 6 ? 'nostr:' : 'nostr:@';
 }
 
 function hasValidLeftBoundary(
@@ -145,14 +158,17 @@ function hasValidLeftBoundary(
   if (index <= 0) {
     return true;
   }
-  const prev = text[index - 1]!;
+  const code = text.charCodeAt(index - 1);
+  if (code >= 128) {
+    return true;
+  }
   if (prefix === 'nostr:' || prefix === 'nostr:@') {
-    return !INVALID_BEFORE_NOSTR_RE.test(prev);
+    return INVALID_BEFORE_NOSTR[code] === 0;
   }
   if (prefix === '@') {
-    return !INVALID_BEFORE_AT_RE.test(prev);
+    return INVALID_BEFORE_AT[code] === 0;
   }
-  return !INVALID_BEFORE_BARE_RE.test(prev);
+  return INVALID_BEFORE_BARE[code] === 0;
 }
 
 /**
@@ -176,10 +192,14 @@ export function findNostrReferenceMatches(
     return [];
   }
 
-  const urlRanges = skipUrls ? collectUrlRanges(text) : [];
-  const regex = new RegExp(allowBare ? ANY_REFERENCE_SOURCE : PREFIXED_REFERENCE_SOURCE, 'gi');
+  const regex = includeEventRefs
+    ? (allowBare ? ANY_REFERENCE_RE : PREFIXED_REFERENCE_RE)
+    : (allowBare ? ANY_MENTION_RE : PREFIXED_MENTION_RE);
+
+  let urlRanges: Array<[number, number]> | null = null;
   const matches: NostrReferenceMatch[] = [];
 
+  regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
     const start = match.index;
@@ -190,8 +210,13 @@ export function findNostrReferenceMatches(
     if (!hasValidLeftBoundary(text, start, prefix)) {
       continue;
     }
-    if (urlRanges.length > 0 && overlapsRange(urlRanges, start, end)) {
-      continue;
+    if (skipUrls) {
+      if (urlRanges === null) {
+        urlRanges = collectUrlRanges(text);
+      }
+      if (urlRanges.length > 0 && overlapsRange(urlRanges, start, end)) {
+        continue;
+      }
     }
 
     const decoded = decodeNip19Public(match[2]!);
@@ -213,6 +238,7 @@ export function findNostrReferenceMatches(
       kind: isMention ? 'mention' : 'event-ref',
     });
   }
+  regex.lastIndex = 0;
 
   return matches;
 }
@@ -224,14 +250,21 @@ export function extractMentionedPubkeys(
   content: string,
   options: { allowBare?: boolean; skipUrls?: boolean } = {},
 ): string[] {
-  const pubkeys: string[] = [];
-  const seen = new Set<string>();
   const matches = findNostrReferenceMatches(content, {
     allowBare: options.allowBare ?? false,
     skipUrls: options.skipUrls ?? true,
     includeEventRefs: false,
   });
+  if (matches.length === 0) {
+    return [];
+  }
+  if (matches.length === 1) {
+    const first = matches[0]!.decoded;
+    return first.type === 'npub' || first.type === 'nprofile' ? [first.pubkey] : [];
+  }
 
+  const pubkeys: string[] = [];
+  const seen = new Set<string>();
   for (const match of matches) {
     if (match.decoded.type === 'npub' || match.decoded.type === 'nprofile') {
       const pubkey = match.decoded.pubkey;
@@ -254,8 +287,16 @@ export function buildContentReferenceTags(
   options: { allowBare?: boolean } = {},
 ): string[][] {
   const tags = existingTags.map((tag) => [...tag]);
+  const seen = new Set<string>();
+  for (const tag of tags) {
+    if (tag.length >= 2) {
+      seen.add(`${tag[0]}\0${tag[1]}`);
+    }
+  }
   const append = (tag: string[]) => {
-    if (!tags.some((current) => current[0] === tag[0] && current[1] === tag[1])) {
+    const key = `${tag[0]}\0${tag[1]}`;
+    if (!seen.has(key)) {
+      seen.add(key);
       tags.push(tag);
     }
   };
@@ -325,6 +366,9 @@ export function countNostrProfileMentions(
   content: string,
   options: { includeBare?: boolean } = {},
 ): number {
+  if (!content || content.indexOf('1') < 0) {
+    return 0;
+  }
   const regex = options.includeBare
     ? LOOSE_ANY_PROFILE_MENTION_RE
     : LOOSE_PREFIXED_PROFILE_MENTION_RE;

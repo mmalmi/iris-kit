@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { loadImgProxySettings, resolveImgProxyUrl, type ImgProxySettingsInput } from './imgproxy';
+  import {
+    getCachedImgProxyUrl,
+    loadImgProxySettings,
+    resolveImgProxyUrl,
+    type ImgProxySettingsInput,
+  } from './imgproxy';
 
   interface Props {
     src: string | null | undefined;
@@ -48,7 +53,7 @@
     onProxyFailed,
   }: Props = $props();
 
-  let imageSrc = $state('');
+  let asyncResult = $state<{ key: string; url: string } | null>(null);
   let loadFailed = $state(false);
   let proxyFailed = $state(false);
   let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -56,37 +61,51 @@
   let imgEl = $state<HTMLImageElement | null>(null);
 
   const originalSrc = $derived((src ?? '').trim());
+  const sourceKey = $derived(
+    `${originalSrc}\n${width ?? ''}x${height ?? ''}\n${square ? '1' : '0'}\n${dpr}\n${imgProxyKey(imgProxy)}`,
+  );
+  const syncResolvedUrl = $derived.by(() => {
+    if (!originalSrc || loadFailed) return '';
+    if (proxyFailed) return getCachedImgProxyUrl(originalSrc, {}, false);
+    return getCachedImgProxyUrl(originalSrc, { width, height, square, dpr }, imgProxy);
+  });
+  const imageSrc = $derived(
+    syncResolvedUrl !== null
+      ? syncResolvedUrl
+      : (asyncResult?.key === sourceKey ? asyncResult.url : ''),
+  );
   const effectiveLoading = $derived(shouldLoadEagerly(imageSrc) ? 'eager' : loading);
 
   $effect(() => {
-    const sourceKey = `${originalSrc}\n${width ?? ''}x${height ?? ''}\n${square}\n${dpr}\n${JSON.stringify(imgProxy ?? null)}`;
     if (sourceKey !== lastSourceKey) {
       lastSourceKey = sourceKey;
       loadFailed = false;
       proxyFailed = false;
+      asyncResult = null;
     }
   });
 
   $effect(() => {
     let cancelled = false;
-    imageSrc = '';
     clearLoadTimeout();
     if (!originalSrc || loadFailed) return;
 
     if (proxyFailed) {
-      void resolveImgProxyUrl(originalSrc, {}, false).then((safeUrl) => {
-        if (cancelled) return;
-        if (safeUrl) imageSrc = safeUrl;
-        else {
-          loadFailed = true;
-          onError?.();
-        }
-      });
-      return () => {
-        cancelled = true;
-      };
+      if (!syncResolvedUrl) {
+        loadFailed = true;
+        onError?.();
+      }
+      return;
     }
 
+    if (syncResolvedUrl !== null) {
+      if (!syncResolvedUrl) {
+        handleImageError();
+      }
+      return;
+    }
+
+    const requestKey = sourceKey;
     void resolveImgProxyUrl(originalSrc, {
       width,
       height,
@@ -95,7 +114,7 @@
     }, imgProxy).then((url) => {
       if (cancelled) return;
       if (url) {
-        imageSrc = url;
+        asyncResult = { key: requestKey, url };
       } else {
         handleImageError();
       }
@@ -130,7 +149,7 @@
     }
 
     loadFailed = true;
-    if (hideBroken) imageSrc = '';
+    if (hideBroken) asyncResult = null;
     onError?.();
   }
 
@@ -144,8 +163,17 @@
   onDestroy(clearLoadTimeout);
 
   function shouldLoadEagerly(value: string): boolean {
-    const lower = value.toLowerCase();
-    return lower.startsWith('data:') || lower.startsWith('blob:');
+    if (value.length < 5) return false;
+    const c0 = value.charCodeAt(0) | 32;
+    if (c0 === 100 /* 'd' */) return value.slice(0, 5).toLowerCase() === 'data:';
+    if (c0 === 98 /* 'b' */) return value.slice(0, 5).toLowerCase() === 'blob:';
+    return false;
+  }
+
+  function imgProxyKey(settings: ImgProxySettingsInput | false | undefined): string {
+    if (settings === false) return '0';
+    if (!settings) return '1';
+    return `${settings.enabled ?? ''}\0${settings.fallbackToOriginal ?? ''}\0${settings.url ?? ''}\0${settings.key ?? ''}\0${settings.salt ?? ''}`;
   }
 
   function shouldFallbackToOriginal(settings: ImgProxySettingsInput | false): boolean {

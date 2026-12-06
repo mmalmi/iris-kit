@@ -1,8 +1,9 @@
 {
   "name": "@iris/identity",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "description": "Shared NostrIdentity identity and device-approval bootstrap helpers",
   "exports": {
     ".": {
@@ -60,7 +61,8 @@
   },
   "files": [
     "src",
-    "dist"
+    "!src/**/*.test.*",
+    "dist/sharedLogin.js"
   ],
   "scripts": {
     "build": "node ./scripts/build-dist.mjs",

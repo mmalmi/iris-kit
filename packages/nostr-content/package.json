@@ -1,8 +1,9 @@
 {
   "name": "@iris/nostr-content",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "description": "Zero-dependency Nostr mention, NIP-19/NIP-21/NIP-27 reference, embed, imeta, custom emoji, and BlurHash helpers.",
   "exports": {
     ".": {

@@ -27,7 +27,8 @@ import {
   type NostrIdentityRosterOpContent,
   type SignedNostrIdentityRosterOp,
 } from 'nostr-social-graph';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip44, type Event } from 'nostr-tools';
+import * as nip44 from 'nostr-tools/nip44';
+import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
 
 export const DEVICE_APPROVAL_BOOTSTRAP_PREFIX = 'https://drive.iris.to/approve-device/';
 export const NOSTR_IDENTITY_DEVICE_APPROVAL_BOOTSTRAP_MAX_URI_LENGTH =

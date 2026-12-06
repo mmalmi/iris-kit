@@ -20,6 +20,7 @@ test('Avatar delegates remote image handling to ProxyImg', () => {
 });
 
 test('ProxyImg resolves proxied URLs and can fall back to originals', () => {
+  assert.match(proxyImgSource, /getCachedImgProxyUrl/);
   assert.match(proxyImgSource, /resolveImgProxyUrl/);
   assert.match(proxyImgSource, /loadOriginalIfProxyFails/);
   assert.match(proxyImgSource, /onProxyFailed/);

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { DEFAULT_PUBLIC_RELAYS, DEFAULT_TREE_ROOT_RELAYS, DEFAULT_HISTORY_RELAYS, DEFAULT_E2E_PRODUCTION_RELAYS, RETIRED_PUBLIC_RELAYS } from './defaultRelays.ts';
 import { getFileIcon } from './fileIcon.ts';
 import { filterByGitignore, parseGitignore } from './gitignore.ts';
+import { findPlayableMediaEntry, sniffPlayableMediaExtension } from './playableMedia.ts';
 import { resolvePublishLabels } from './publishLabels.ts';
 import { buildRelayStatusSnapshot } from './relayStatusSnapshot.ts';
 
@@ -94,4 +95,36 @@ test('relay snapshot merges configured and discovered relays', () => {
   assert.equal(snapshot.relayStatuses.get('wss://backup.example'), 'disconnected');
   assert.deepEqual(snapshot.discoveredRelays, [{ url: 'wss://other.example', status: 'disconnected' }]);
   assert.equal(snapshot.transportRelays.length, 3);
+});
+
+test('playableMedia prefers ranked video filenames, breaks ties consistently, and sniffs containers', () => {
+  assert.equal(
+    findPlayableMediaEntry([
+      { name: 'README.md' },
+      { name: 'clip-b.mp4' },
+      { name: 'clip-a.mp4' },
+      { name: 'video.webm' },
+    ])?.name,
+    'video.webm',
+  );
+  assert.equal(
+    findPlayableMediaEntry([
+      { name: 'clip-b.mp4' },
+      { name: 'clip-a.mp4' },
+    ])?.name,
+    'clip-a.mp4',
+  );
+  assert.equal(findPlayableMediaEntry([{ name: 'video.custom' }])?.name, 'video.custom');
+  assert.equal(findPlayableMediaEntry([{ name: 'notes.txt' }]), undefined);
+
+  const enc = (s) => new TextEncoder().encode(s);
+  assert.equal(sniffPlayableMediaExtension(enc('\x00\x00\x00\x18ftypisom')), '.mp4');
+  assert.equal(sniffPlayableMediaExtension(enc('\x00\x00\x00\x18ftypM4A ')), '.m4a');
+  assert.equal(sniffPlayableMediaExtension(enc('\x00\x00\x00\x18ftypqt  ')), '.mov');
+  assert.equal(sniffPlayableMediaExtension(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x77, 0x65, 0x62, 0x6d])), '.webm');
+  assert.equal(sniffPlayableMediaExtension(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x6d, 0x6b, 0x76])), '.mkv');
+  assert.equal(sniffPlayableMediaExtension(enc('OggS')), '.ogg');
+  assert.equal(sniffPlayableMediaExtension(enc('fLaC')), '.flac');
+  assert.equal(sniffPlayableMediaExtension(enc('RIFF\x00\x00\x00\x00WAVE')), '.wav');
+  assert.equal(sniffPlayableMediaExtension(enc('ID3')), '.mp3');
 });
