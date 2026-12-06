@@ -1,6 +1,6 @@
 {
   "name": "@iris/identity",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "license": "MIT",
   "type": "module",
   "description": "Shared NostrIdentity identity and device-approval bootstrap helpers",

@@ -40,7 +40,7 @@ function createMemoryVault() {
   });
 }
 
-function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, blobStore, tamperResponse }) {
+function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, storeBackend, tamperResponse }) {
   const appListeners = new Set();
   const bridgeListeners = new Set();
   const postedToBridge = [];
@@ -86,7 +86,7 @@ function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, 
 
   const host = createSharedLoginBridgeHost({
     vault,
-    blobStore,
+    storeBackend,
     allowedOrigins,
     win: iframeWindow,
   });
@@ -348,95 +348,161 @@ test('verifySharedLoginSignedEvent rejects mutated content and invalid signature
   );
 });
 
-test('opaque shared blob store supports putBlob, metadata-first getBlobMeta, and zero-copy getBlob over the single bridge', async (t) => {
+test('generic shared Hashtree block store and per-writer refs support PostMessageStore dedupe, zero-copy transfers, and concurrent writers', async (t) => {
   const vault = createMemoryVault();
   const alice = await vault.createIdentity({ name: 'Alice' });
-  const records = new Map();
-  const blobStore = {
-    async getMeta(accountPubkey, namespace) {
-      return records.get(`${namespace}:${accountPubkey}`)?.meta ?? null;
+  const blocks = new Map();
+  const refs = new Map();
+
+  const storeBackend = {
+    async blockHas(hash) {
+      return blocks.has(hash);
     },
-    async get(accountPubkey, namespace) {
-      const entry = records.get(`${namespace}:${accountPubkey}`);
-      if (!entry) return null;
-      const copy = new Uint8Array(entry.bytes.byteLength);
-      copy.set(entry.bytes);
-      return { meta: entry.meta, bytes: copy.buffer };
+    async blockGet(hash) {
+      const existing = blocks.get(hash);
+      if (!existing) return null;
+      const copy = new Uint8Array(existing.byteLength);
+      copy.set(existing);
+      return copy.buffer;
     },
-    async put(input) {
-      const bytes = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes);
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const meta = {
+    async blockPut(hash, bytes) {
+      if (blocks.has(hash)) return false;
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const copy = new Uint8Array(view.byteLength);
+      copy.set(view);
+      blocks.set(hash, copy);
+      return true;
+    },
+    async blockDelete(hash) {
+      return blocks.delete(hash);
+    },
+    async listRefs(accountPubkey, namespace) {
+      const prefix = `${namespace}:${accountPubkey}:`;
+      return [...refs.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([, ref]) => ref)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    async putRef(input) {
+      const ref = {
         accountPubkey: input.accountPubkey,
         namespace: input.namespace,
+        writerOrigin: input.writerOrigin,
+        rootHash: input.rootHash,
         source: input.source,
         ...(input.graphRoot ? { graphRoot: input.graphRoot } : {}),
         digest: input.digest,
         bytesSha256: input.bytesSha256,
-        byteLength: copy.byteLength,
+        byteLength: input.byteLength,
+        chunkCount: input.chunkCount,
         updatedAt: input.updatedAt,
       };
-      records.set(`${input.namespace}:${input.accountPubkey}`, { meta, bytes: copy });
-      return meta;
+      refs.set(`${input.namespace}:${input.accountPubkey}:${input.writerOrigin}`, ref);
+      return ref;
     },
   };
 
-  const pair = createMockWindowPair({
+  const socialPair = createMockWindowPair({
+    appOrigin: 'https://social.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
+    vault,
+    storeBackend,
+  });
+  t.after(() => socialPair.stopHost());
+  const socialClient = createSharedLoginClient({
+    origin: 'https://login.iris.to',
+    win: socialPair.appWindow,
+    doc: socialPair.doc,
+  });
+  t.after(() => socialClient.destroy());
+
+  const videoPair = createMockWindowPair({
     appOrigin: 'https://video.iris.to',
     signerOrigin: 'https://login.iris.to',
     allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
     vault,
-    blobStore,
+    storeBackend,
   });
-  t.after(() => pair.stopHost());
-
-  const client = createSharedLoginClient({
+  t.after(() => videoPair.stopHost());
+  const videoClient = createSharedLoginClient({
     origin: 'https://login.iris.to',
-    win: pair.appWindow,
-    doc: pair.doc,
+    win: videoPair.appWindow,
+    doc: videoPair.doc,
   });
-  t.after(() => client.destroy());
+  t.after(() => videoClient.destroy());
 
-  assert.equal(await client.getBlobMeta(alice.pubkey, 'social-graph'), null);
-  assert.equal(await client.getBlob(alice.pubkey, 'social-graph'), null);
+  assert.deepEqual(await videoClient.listRefs(alice.pubkey, 'social-graph'), []);
 
-  const payload = new Uint8Array([4, 10, 20, 30, 40]);
+  // Write two chunks via PostMessageStore and verify zero-copy transfer + dedupe skip.
+  const socialStore = socialClient.createPostMessageStore();
+  const hash1Bytes = new Uint8Array(32).fill(0x11);
+  const hash2Bytes = new Uint8Array(32).fill(0x22);
+  const chunk1 = new Uint8Array([1, 2, 3, 4, 5]);
+  const chunk2 = new Uint8Array([6, 7, 8, 9, 10, 11]);
+
+  assert.equal(await socialStore.has(hash1Bytes), false);
+  assert.equal(await socialStore.put(hash1Bytes, chunk1), true);
+  assert.equal(socialPair.postedToBridge.at(-1)?.transfer?.length, 1);
+  assert.equal(await socialStore.put(hash2Bytes, chunk2), true);
+  // Second put of chunk1 must short-circuit on blockHas and skip sending bytes!
+  assert.equal(await socialStore.put(hash1Bytes, chunk1), false);
+  assert.equal(socialStore.stats.blocksPut, 2);
+  assert.equal(socialStore.stats.blocksSkipped, 1);
+  assert.equal(socialStore.stats.bytesSent, chunk1.byteLength + chunk2.byteLength);
+  assert.equal(socialStore.writtenHashes.size, 2);
+
   const root = '4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0';
-  const digest = 'a'.repeat(64);
-  const sha = 'b'.repeat(64);
-
-  const stored = await client.putBlob({
+  const socialRefRes = await socialClient.putRef({
     accountPubkey: alice.pubkey,
     namespace: 'social-graph',
+    rootHash: '11'.repeat(32),
     source: 'iris-social:worker-social-graph',
     graphRoot: root,
-    digest,
-    bytesSha256: sha,
+    digest: 'a'.repeat(64),
+    bytesSha256: 'b'.repeat(64),
+    byteLength: chunk1.byteLength + chunk2.byteLength,
+    chunkCount: 2,
     updatedAt: 1_700_000_000_000,
-    bytes: payload,
+    blockHashes: [...socialStore.writtenHashes],
   });
-  assert.equal(stored.stored, true);
-  assert.equal(stored.meta?.byteLength, payload.byteLength);
-  assert.equal(pair.postedToBridge.at(-1)?.transfer?.length, 1);
+  assert.equal(socialRefRes.stored, true);
+  assert.equal(socialRefRes.ref?.writerOrigin, 'https://social.iris.to');
 
-  const meta = await client.getBlobMeta(alice.pubkey, 'social-graph');
-  assert.deepEqual(meta, {
+  // Video writes its own ref concurrently: per-writer-origin keying prevents clobbering Social's ref!
+  const videoRefRes = await videoClient.putRef({
     accountPubkey: alice.pubkey,
     namespace: 'social-graph',
-    source: 'iris-social:worker-social-graph',
-    graphRoot: root,
-    digest,
-    bytesSha256: sha,
-    byteLength: payload.byteLength,
-    updatedAt: 1_700_000_000_000,
+    rootHash: '22'.repeat(32),
+    source: 'iris-video:worker-social-graph',
+    graphRoot: alice.pubkey,
+    digest: 'c'.repeat(64),
+    bytesSha256: 'd'.repeat(64),
+    byteLength: chunk2.byteLength,
+    chunkCount: 1,
+    updatedAt: 1_700_000_001_000,
+    blockHashes: ['22'.repeat(32)],
   });
-  assert.equal(pair.postedToApp.at(-1)?.transfer, undefined);
+  assert.equal(videoRefRes.stored, true);
+  assert.equal(videoRefRes.ref?.writerOrigin, 'https://video.iris.to');
 
-  const read = await client.getBlob(alice.pubkey, 'social-graph');
-  assert.ok(read);
-  assert.equal(read.meta.digest, digest);
-  assert.deepEqual(new Uint8Array(read.bytes), payload);
-  assert.equal(pair.postedToApp.at(-1)?.transfer?.length, 1);
-  assert.equal(pair.appendedFrames.length, 1);
+  const allRefs = await videoClient.listRefs(alice.pubkey, 'social-graph');
+  assert.equal(allRefs.length, 2);
+  assert.equal(allRefs[0]?.writerOrigin, 'https://video.iris.to');
+  assert.equal(allRefs[1]?.writerOrigin, 'https://social.iris.to');
+  assert.equal(videoPair.postedToApp.at(-1)?.transfer, undefined);
+
+  // Video reads Social's chunks via PostMessageStore with zero-copy transfer.
+  const videoStore = videoClient.createPostMessageStore();
+  const read1 = await videoStore.get(hash1Bytes);
+  assert.deepEqual(read1, chunk1);
+  assert.equal(videoPair.postedToApp.at(-1)?.transfer?.length, 1);
+  const read2 = await videoStore.get(hash2Bytes);
+  assert.deepEqual(read2, chunk2);
+  assert.equal(videoStore.stats.blocksGet, 2);
+  assert.equal(videoStore.stats.bytesReceived, chunk1.byteLength + chunk2.byteLength);
+  assert.equal(await videoStore.delete(hash2Bytes), true);
+  assert.equal(await videoStore.get(hash2Bytes), null);
+  assert.equal(socialPair.appendedFrames.length, 1);
+  assert.equal(videoPair.appendedFrames.length, 1);
 });
