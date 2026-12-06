@@ -65,7 +65,14 @@ interface PersistedTransportUsageState {
 }
 
 export const DEFAULT_TRANSPORT_USAGE_STORAGE_KEY = 'iris-files:transport-usage:v1';
+export const DEFAULT_SOURCE_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 const SOURCE_SNAPSHOT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+export interface TransportUsageLedgerOptions {
+  storageKey?: string;
+  sourceRefreshIntervalMs?: number;
+  skipZeroInitialSample?: boolean;
+}
 
 export const DEFAULT_RELAY_BANDWIDTH: RelayBandwidthState = {
   totalBytesSent: 0,
@@ -221,6 +228,8 @@ function sumUsageMap(map: TransportUsageMap): TransportUsageTotals {
 export class TransportUsageLedger {
   private readonly storage: TransportUsageStorageLike | null;
   private readonly storageKey: string;
+  private readonly sourceRefreshIntervalMs: number;
+  private readonly skipZeroInitialSample: boolean;
   private persisted: PersistedTransportUsageState;
   private readonly runtimeSession = createEmptyTransportUsageMap();
   private readonly runtimeSources = new Map<string, PersistedSourceSnapshot>();
@@ -229,10 +238,15 @@ export class TransportUsageLedger {
 
   constructor(
     storage: TransportUsageStorageLike | null = getDefaultStorage(),
-    storageKey: string = DEFAULT_TRANSPORT_USAGE_STORAGE_KEY,
+    optionsOrKey: string | TransportUsageLedgerOptions = DEFAULT_TRANSPORT_USAGE_STORAGE_KEY,
   ) {
+    const opts: TransportUsageLedgerOptions = typeof optionsOrKey === 'string'
+      ? { storageKey: optionsOrKey }
+      : optionsOrKey;
     this.storage = storage;
-    this.storageKey = storageKey;
+    this.storageKey = opts.storageKey ?? DEFAULT_TRANSPORT_USAGE_STORAGE_KEY;
+    this.sourceRefreshIntervalMs = opts.sourceRefreshIntervalMs ?? DEFAULT_SOURCE_REFRESH_INTERVAL_MS;
+    this.skipZeroInitialSample = opts.skipZeroInitialSample ?? false;
     this.persisted = this.read();
   }
 
@@ -321,7 +335,28 @@ export class TransportUsageLedger {
     const persistedPrevious = this.persisted.sources[sourceKey];
     const runtimePrevious = this.runtimeSources.get(sourceKey);
 
-    // Unchanged source with zero delta: avoid rewriting storage on idle poll ticks.
+    // Skip persisting unseen zero-byte idle peers when configured.
+    if (
+      this.skipZeroInitialSample
+      && !persistedPrevious
+      && normalizedSent === 0
+      && normalizedReceived === 0
+    ) {
+      if (!runtimePrevious || runtimePrevious.transport !== transport) {
+        this.runtimeSources.set(sourceKey, {
+          transport,
+          bytesSent: 0,
+          bytesReceived: 0,
+          updatedAt,
+        });
+      } else {
+        runtimePrevious.updatedAt = updatedAt;
+      }
+      return false;
+    }
+
+    // Unchanged source with zero delta: avoid rewriting storage on idle poll ticks
+    // until the retention refresh interval (if finite) elapses.
     if (
       persistedPrevious
       && runtimePrevious
@@ -331,8 +366,11 @@ export class TransportUsageLedger {
       && persistedPrevious.bytesReceived === normalizedReceived
       && runtimePrevious.bytesSent === normalizedSent
       && runtimePrevious.bytesReceived === normalizedReceived
+      && updatedAt - persistedPrevious.updatedAt < this.sourceRefreshIntervalMs
     ) {
-      persistedPrevious.updatedAt = updatedAt;
+      if (!Number.isFinite(this.sourceRefreshIntervalMs)) {
+        persistedPrevious.updatedAt = updatedAt;
+      }
       runtimePrevious.updatedAt = updatedAt;
       return false;
     }
@@ -361,7 +399,7 @@ export class TransportUsageLedger {
       updatedAt,
     };
     this.persisted.sources[sourceKey] = nextSnapshot;
-    this.runtimeSources.set(sourceKey, nextSnapshot);
+    this.runtimeSources.set(sourceKey, { ...nextSnapshot });
     if (persist) {
       this.prune(updatedAt);
       this.write();
@@ -410,27 +448,37 @@ export interface TransportUsageStore extends Readable<TransportUsageState> {
   syncPeers(peers: readonly PeerUsageSample[]): void;
 }
 
-export interface CreateTransportUsageStoreOptions {
+export interface CreateTransportUsageStoreOptions extends TransportUsageLedgerOptions {
   storage?: TransportUsageStorageLike | null;
-  storageKey?: string;
+}
+
+function isStorageLike(value: unknown): value is TransportUsageStorageLike {
+  return value !== null
+    && typeof value === 'object'
+    && typeof (value as TransportUsageStorageLike).getItem === 'function';
 }
 
 export function createTransportUsageStore(
   options?: CreateTransportUsageStoreOptions | TransportUsageStorageLike | null,
 ): TransportUsageStore {
-  const isStorageLike = options !== null
-    && typeof options === 'object'
-    && typeof (options as TransportUsageStorageLike).getItem === 'function';
-  const storage = isStorageLike
-    ? (options as TransportUsageStorageLike)
-    : options === null
-      ? null
-      : (options?.storage !== undefined ? options.storage : getDefaultStorage());
-  const storageKey = !isStorageLike && options && typeof options === 'object' && options.storageKey
-    ? options.storageKey
-    : DEFAULT_TRANSPORT_USAGE_STORAGE_KEY;
+  let storage: TransportUsageStorageLike | null;
+  let ledgerOptions: TransportUsageLedgerOptions;
+  if (isStorageLike(options)) {
+    storage = options;
+    ledgerOptions = {};
+  } else if (options === null) {
+    storage = null;
+    ledgerOptions = {};
+  } else {
+    storage = options?.storage !== undefined ? options.storage : getDefaultStorage();
+    ledgerOptions = {
+      storageKey: options?.storageKey,
+      sourceRefreshIntervalMs: options?.sourceRefreshIntervalMs,
+      skipZeroInitialSample: options?.skipZeroInitialSample,
+    };
+  }
 
-  const ledger = new TransportUsageLedger(storage, storageKey);
+  const ledger = new TransportUsageLedger(storage, ledgerOptions);
   const { subscribe, set } = writable<TransportUsageState>(ledger.snapshot());
 
   let published = ledger.revision;

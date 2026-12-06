@@ -95,6 +95,7 @@ export {
 } from './swFileBridge';
 export {
   DEFAULT_RELAY_BANDWIDTH,
+  DEFAULT_SOURCE_REFRESH_INTERVAL_MS,
   DEFAULT_TRANSPORT_USAGE_STORAGE_KEY,
   TRANSPORT_KINDS,
   TransportUsageLedger,
@@ -106,6 +107,7 @@ export {
   type RelayBandwidthServerUsage,
   type RelayBandwidthState,
   type TransportKind,
+  type TransportUsageLedgerOptions,
   type TransportUsageMap,
   type TransportUsageSourceEntry,
   type TransportUsageState,

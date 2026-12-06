@@ -250,7 +250,7 @@ test('TransportUsageLedger supports custom storageKey, batched writes, and skips
   assert.equal(writes, 1);
   assert.equal(backing.has('test-app:transport-usage:v1'), true);
 
-  // Identical poll should not rewrite storage or bump revision.
+  // Identical poll should not rewrite storage or bump revision within 1 hour.
   const revBefore = ledger.revision;
   assert.equal(
     ledger.recordSources([
@@ -261,13 +261,31 @@ test('TransportUsageLedger supports custom storageKey, batched writes, and skips
   assert.equal(writes, 1);
   assert.equal(ledger.revision, revBefore);
 
+  // Retention refresh after 1 hour writes updated timestamp without changing byte totals.
+  const refreshAt = 1000 + 60 * 60 * 1000;
+  ledger.recordSource('relay:a', 'relay', 100, 250, refreshAt);
+  assert.equal(writes, 2);
+
   // Delta updates both session and lifetime.
-  ledger.recordSource('relay:a', 'relay', 140, 350, 3000);
+  ledger.recordSource('relay:a', 'relay', 140, 350, refreshAt + 1000);
   const totals = getTransportUsageTotals(ledger.snapshot());
   assert.equal(totals.session.bytesSent, 40);
   assert.equal(totals.session.bytesReceived, 100);
   assert.equal(totals.lifetime.bytesSent, 190);
   assert.equal(totals.lifetime.bytesReceived, 850);
+
+  // skipZeroInitialSample skips unseen 0-byte polls and still counts subsequent session growth.
+  let idleWrites = 0;
+  const idleLedger = new TransportUsageLedger(
+    { getItem: () => null, setItem: () => { idleWrites += 1; }, removeItem: () => {} },
+    { skipZeroInitialSample: true, sourceRefreshIntervalMs: Number.POSITIVE_INFINITY },
+  );
+  assert.equal(idleLedger.recordSources([{ sourceKey: 'peer:1', transport: 'webrtc', bytesSent: 0, bytesReceived: 0 }], 1000), false);
+  assert.equal(idleWrites, 0);
+  assert.equal(idleLedger.recordSources([{ sourceKey: 'peer:1', transport: 'webrtc', bytesSent: 50, bytesReceived: 75 }], 2000), true);
+  assert.equal(idleWrites, 1);
+  assert.equal(idleLedger.snapshot().session.webrtc.bytesSent, 50);
+  assert.equal(idleLedger.snapshot().lifetime.webrtc.bytesReceived, 75);
 });
 
 test('router helpers match params, optional segments, wildcards, and hash query strings', () => {
