@@ -51,18 +51,25 @@ function run(command, args, cwd) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const staging = await stageDeployAssets({
-    distDir: path.resolve(appDir, options.assets),
-    appName: options.name,
-  });
-  const configPath = path.join(os.tmpdir(), `${options.name}-wrangler-${process.pid}.json`);
+  const configPath = path.join(appDir, `.wrangler-assets-${process.pid}-${Date.now()}.json`);
+  const stageDir = path.join(appDir, `.wrangler-assets-stage-${process.pid}-${Date.now()}`);
+  const historyDir = path.join(os.homedir(), '.cache', 'iris-deploy-assets', options.name);
   try {
+    const staged = stageDeployAssets({
+      distDir: path.resolve(appDir, options.assets),
+      stageDir,
+      historyDir,
+      maxGenerations: 4,
+    });
+    console.log(
+      `Staged ${staged.currentCount} current and ${staged.retainedCount} previous hashed assets (${staged.generationCount} generation${staged.generationCount === 1 ? '' : 's'} kept)`,
+    );
     const config = {
       name: options.name,
       compatibility_date: options.compatibilityDate,
-      main: path.resolve(appDir, options.script),
+      main: path.relative(appDir, path.resolve(appDir, options.script)),
       assets: {
-        directory: staging.deployDir,
+        directory: path.relative(appDir, stageDir),
         binding: 'ASSETS',
         run_worker_first: true,
       },
@@ -72,11 +79,10 @@ async function main() {
     for (const route of options.routes) args.push('--route', route);
     for (const domain of options.domains) args.push('--domain', domain);
     const code = await run('npx', args, appDir);
-    if (code !== 0) process.exit(code);
-    await staging.commit();
+    if (code !== 0) process.exitCode = code;
   } finally {
-    await staging.cleanup();
     await rm(configPath, { force: true });
+    await rm(stageDir, { recursive: true, force: true });
   }
 }
 
