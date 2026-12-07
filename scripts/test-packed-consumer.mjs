@@ -96,9 +96,14 @@ import {
     reloadOnControllerChange,
 } from "@iris/svelte-ui/chunkRecovery";
 import {
+    areHashtreeIndexersDefault,
     areHashtreeIndexRefsDefault,
+    formatHashtreeIndexerShort,
     formatHashtreeIndexRefShort,
+    hashtreeIndexExplorerUrl,
     hashtreeIndexStatusLabel,
+    normalizeHashtreeIndexerList,
+    normalizeHashtreeIndexerNpub,
     normalizeHashtreeIndexRef,
     type HashtreeIndexEntry,
 } from "@iris/svelte-ui/hashtreeIndexSettings";
@@ -123,10 +128,17 @@ if (typeof installChunkRecovery !== "function" || typeof loadWithChunkRecovery !
     || typeof reloadIfAppUpdated !== "function" || typeof reloadOnControllerChange !== "function") {
     throw new Error("svelte-ui chunkRecovery exports missing");
 }
-const sampleIndexRef = "npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/nostr-event-index";
+const sampleIndexNpub = "npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0";
+const sampleIndexRef = sampleIndexNpub + "/nostr-event-index";
 if (normalizeHashtreeIndexRef("htree://" + sampleIndexRef) !== sampleIndexRef
+    || normalizeHashtreeIndexerNpub("htree://" + sampleIndexRef) !== sampleIndexNpub
+    || normalizeHashtreeIndexerList([sampleIndexNpub]).length !== 1
+    || !areHashtreeIndexersDefault([sampleIndexNpub], [sampleIndexNpub])
     || !areHashtreeIndexRefsDefault([sampleIndexRef], [sampleIndexRef])
     || hashtreeIndexStatusLabel("cached") !== "Cached"
+    || hashtreeIndexExplorerUrl(sampleIndexNpub) !== "https://drive.iris.to/#/" + sampleIndexNpub
+    || hashtreeIndexExplorerUrl(sampleIndexRef) !== "https://drive.iris.to/#/" + sampleIndexRef
+    || formatHashtreeIndexerShort(sampleIndexNpub) !== "npub1yscmnna…nx6dm0"
     || !formatHashtreeIndexRefShort(sampleIndexRef).endsWith("/nostr-event-index")) {
     throw new Error("svelte-ui hashtreeIndexSettings TS mismatch");
 }

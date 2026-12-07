@@ -21,11 +21,17 @@ export { default as SettingsGroup } from './SettingsGroup.svelte';
 export { default as SettingsGroupItem } from './SettingsGroupItem.svelte';
 export { default as HashtreeIndexSettings } from './HashtreeIndexSettings.svelte';
 export {
+  areHashtreeIndexersDefault,
   areHashtreeIndexRefsDefault,
+  DEFAULT_HASHTREE_EXPLORER_BASE_URL,
   formatHashtreeIndexAge,
+  formatHashtreeIndexerShort,
   formatHashtreeIndexRefShort,
+  hashtreeIndexExplorerUrl,
   hashtreeIndexSourceLabel,
   hashtreeIndexStatusLabel,
+  normalizeHashtreeIndexerList,
+  normalizeHashtreeIndexerNpub,
   normalizeHashtreeIndexRef,
   normalizeHashtreeIndexRefList,
   parseHashtreeIndexRef,

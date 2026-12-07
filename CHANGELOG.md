@@ -1,5 +1,11 @@
 # Changelog
 
+## runtime-v0.2.33
+
+- Release `@iris/svelte-ui` 0.1.11:
+  - Simplify `HashtreeIndexSettings.svelte` with top-level indexer `npub` configuration (`indexers`, `defaultIndexers`, `onChangeIndexers`, `onResetIndexers`) and zero-dependency helpers (`normalizeHashtreeIndexerNpub`, `normalizeHashtreeIndexerList`, `areHashtreeIndexersDefault`, `formatHashtreeIndexerShort`).
+  - Replace raw `nhash` / `Copy` buttons with direct Iris Drive explorer links (`https://drive.iris.to/#/<nhash>`, `#/<npub>`, and `#/<npub>/<tree>` via `hashtreeIndexExplorerUrl`), and clarify root-resolution provenance labels (`Root via relay`, `Root via FIPS peer`, `Cached root`, `Bundled root`, `Pinned root`) while keeping collapsed summaries focused on status and freshness.
+
 ## runtime-v0.2.32
 
 - Release `@iris/svelte-ui` 0.1.10:

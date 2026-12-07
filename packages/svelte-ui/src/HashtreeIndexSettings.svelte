@@ -1,13 +1,17 @@
 <script lang="ts">
-  import CopyButton from './CopyButton.svelte';
   import SettingsGroup from './SettingsGroup.svelte';
   import SettingsGroupItem from './SettingsGroupItem.svelte';
   import {
+    areHashtreeIndexersDefault,
     areHashtreeIndexRefsDefault,
+    DEFAULT_HASHTREE_EXPLORER_BASE_URL,
     formatHashtreeIndexAge,
+    formatHashtreeIndexerShort,
     formatHashtreeIndexRefShort,
+    hashtreeIndexExplorerUrl,
     hashtreeIndexSourceLabel,
     hashtreeIndexStatusLabel,
+    normalizeHashtreeIndexerNpub,
     normalizeHashtreeIndexRef,
     type HashtreeIndexEntry,
   } from './hashtreeIndexSettings';
@@ -15,9 +19,16 @@
   interface Props {
     title?: string;
     entries: readonly HashtreeIndexEntry[];
+    indexers?: readonly string[];
+    defaultIndexers?: readonly string[];
+    indexersLabel?: string;
+    indexersDescription?: string;
     testId?: string;
+    explorerBaseUrl?: string;
     refreshingIds?: ReadonlySet<string> | readonly string[];
     nowMs?: number;
+    onChangeIndexers?: (npubs: string[]) => void;
+    onResetIndexers?: () => void;
     onChangeRefs?: (id: string, refs: string[]) => void;
     onResetEntry?: (id: string) => void;
     onResetAll?: () => void;
@@ -28,9 +39,16 @@
   let {
     title = 'Hashtree indexes',
     entries,
+    indexers = undefined,
+    defaultIndexers = undefined,
+    indexersLabel = 'Indexers',
+    indexersDescription = 'Primary indexer supplies core catalogs; additional indexers expand search.',
     testId = 'settings-hashtree-indexes',
+    explorerBaseUrl = DEFAULT_HASHTREE_EXPLORER_BASE_URL,
     refreshingIds = undefined,
     nowMs = Date.now(),
+    onChangeIndexers = undefined,
+    onResetIndexers = undefined,
     onChangeRefs = undefined,
     onResetEntry = undefined,
     onResetAll = undefined,
@@ -41,19 +59,29 @@
   let expandedIds = $state<Record<string, boolean>>({});
   let draftInputs = $state<Record<string, string>>({});
   let inputErrors = $state<Record<string, string>>({});
+  let indexerDraft = $state('');
+  let indexerError = $state('');
 
   let refreshingSet = $derived.by(() => {
     if (!refreshingIds) return new Set<string>();
     return refreshingIds instanceof Set ? refreshingIds : new Set(refreshingIds);
   });
 
-  let anyCustomized = $derived(
+  let indexersCustomized = $derived(
+    indexers ? !areHashtreeIndexersDefault(indexers, defaultIndexers) : false,
+  );
+
+  let entriesCustomized = $derived(
     entries.some((entry) => !areHashtreeIndexRefsDefault(entry.refs, entry.defaultRefs)),
   );
 
+  let anyCustomized = $derived(indexersCustomized || entriesCustomized);
+
   let anyRefreshing = $derived(refreshingSet.size > 0);
 
-  let showFooter = $derived(Boolean(onRefreshAll || (onResetAll && anyCustomized)));
+  let hasResetAction = $derived(Boolean((onResetAll || onResetIndexers) && anyCustomized));
+
+  let showFooter = $derived(Boolean(onRefreshAll || hasResetAction));
 
   function isExpanded(id: string): boolean {
     return expandedIds[id] === true;
@@ -68,6 +96,32 @@
     if (inputErrors[id]) {
       inputErrors = { ...inputErrors, [id]: '' };
     }
+  }
+
+  function submitIndexer(): void {
+    if (!onChangeIndexers || !indexers) return;
+    const normalized = normalizeHashtreeIndexerNpub(indexerDraft);
+    if (!normalized) {
+      indexerError = 'Enter a valid indexer npub1...';
+      return;
+    }
+    if (indexers.includes(normalized)) {
+      indexerError = 'Indexer already added.';
+      return;
+    }
+    onChangeIndexers([...indexers, normalized]);
+    indexerDraft = '';
+    indexerError = '';
+  }
+
+  function removeIndexer(targetNpub: string): void {
+    if (!onChangeIndexers || !indexers) return;
+    const nextIndexers = indexers.filter((npub) => npub !== targetNpub);
+    if (nextIndexers.length === 0) {
+      return;
+    }
+    indexerError = '';
+    onChangeIndexers(nextIndexers);
   }
 
   function submitRef(entry: HashtreeIndexEntry): void {
@@ -98,17 +152,34 @@
     onChangeRefs(entry.id, nextRefs);
   }
 
+  function handleResetFooter(): void {
+    indexerError = '';
+    if (onResetAll) {
+      onResetAll();
+    } else if (onResetIndexers) {
+      onResetIndexers();
+    }
+  }
+
   function summaryText(entry: HashtreeIndexEntry): string {
     const parts = [hashtreeIndexStatusLabel(entry.status)];
+    if (entry.updatedAt) {
+      parts.push(formatHashtreeIndexAge(entry.updatedAt, nowMs));
+    }
+    if (entry.multiRef && entry.refs.length > 1) {
+      parts.push(indexers ? `${entry.refs.length} indexers` : `${entry.refs.length} refs`);
+    }
+    return parts.join(' · ');
+  }
+
+  function rootMetaText(entry: HashtreeIndexEntry): string {
+    const parts: string[] = [];
     const sourceLabel = hashtreeIndexSourceLabel(entry.source);
     if (sourceLabel) {
       parts.push(sourceLabel);
     }
     if (entry.updatedAt) {
-      parts.push(formatHashtreeIndexAge(entry.updatedAt, nowMs));
-    }
-    if (entry.multiRef && entry.refs.length > 1) {
-      parts.push(`${entry.refs.length} refs`);
+      parts.push(`updated ${formatHashtreeIndexAge(entry.updatedAt, nowMs).toLowerCase()}`);
     }
     return parts.join(' · ');
   }
@@ -116,11 +187,98 @@
 
 <div class="iris-htree-indexes" data-testid={testId}>
   <SettingsGroup {title}>
+    {#if indexers && indexers.length > 0}
+      <SettingsGroupItem isLast={entries.length === 0 && !showFooter} testId="hashtree-indexers-section">
+        <div class="indexers-section">
+          <div class="indexers-header">
+            <span class="index-label">{indexersLabel}</span>
+            {#if indexersCustomized}
+              <span class="index-badge" data-testid="hashtree-indexers-custom-badge">Custom</span>
+            {/if}
+          </div>
+          {#if indexersDescription}
+            <p class="index-description">{indexersDescription}</p>
+          {/if}
+
+          <div class="refs-list">
+            {#each indexers as npub, idx (npub)}
+              {@const npubHref = hashtreeIndexExplorerUrl(npub, explorerBaseUrl)}
+              <div class="ref-row" data-testid="hashtree-indexer-row" data-npub={npub}>
+                <div class="indexer-main">
+                  {#if npubHref}
+                    <a
+                      class="detail-code ref-link"
+                      href={npubHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={npubHref}
+                      data-testid="hashtree-indexer-link"
+                    >
+                      <span class="ref-link-text">{formatHashtreeIndexerShort(npub)}</span>
+                      <span class="ref-link-arrow" aria-hidden="true">↗</span>
+                    </a>
+                  {:else}
+                    <code class="detail-code ref-code" title={npub}>{formatHashtreeIndexerShort(npub)}</code>
+                  {/if}
+                  {#if indexers.length > 1 && idx === 0}
+                    <span class="index-badge" data-testid="hashtree-indexer-primary-badge">Primary</span>
+                  {/if}
+                </div>
+                {#if onChangeIndexers && indexers.length > 1}
+                  <button
+                    type="button"
+                    class="index-remove-button"
+                    data-testid="hashtree-indexer-remove"
+                    aria-label={`Remove ${npub}`}
+                    title={`Remove ${npub}`}
+                    onclick={() => removeIndexer(npub)}
+                  >×</button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+
+          {#if onChangeIndexers}
+            <form
+              class="ref-form"
+              onsubmit={(event) => {
+                event.preventDefault();
+                submitIndexer();
+              }}
+            >
+              <input
+                type="text"
+                class="ref-input"
+                data-testid="hashtree-indexer-input"
+                aria-label="Add indexer npub"
+                placeholder="Add indexer npub1..."
+                value={indexerDraft}
+                oninput={(event) => {
+                  indexerDraft = event.currentTarget.value;
+                  if (indexerError) indexerError = '';
+                }}
+              />
+              <button
+                type="submit"
+                class="index-primary-button"
+                data-testid="hashtree-indexer-submit"
+              >Add</button>
+            </form>
+            {#if indexerError}
+              <p class="index-error" role="alert" data-testid="hashtree-indexer-error">{indexerError}</p>
+            {/if}
+          {/if}
+        </div>
+      </SettingsGroupItem>
+    {/if}
+
     {#each entries as entry, index (entry.id)}
       {@const expanded = isExpanded(entry.id)}
       {@const customized = !areHashtreeIndexRefsDefault(entry.refs, entry.defaultRefs)}
+      {@const showEntryCustomBadge = customized && (!indexers || !indexersCustomized)}
       {@const refreshing = refreshingSet.has(entry.id)}
       {@const isLastItem = !showFooter && index === entries.length - 1}
+      {@const rootHref = hashtreeIndexExplorerUrl(entry.rootNhash, explorerBaseUrl)}
       <SettingsGroupItem isLast={isLastItem} testId="hashtree-index-row">
         <div
           class="index-item"
@@ -139,7 +297,7 @@
               <span class="index-title-row">
                 <span class={`status-dot status-${entry.status}`} aria-hidden="true"></span>
                 <span class="index-label">{entry.label}</span>
-                {#if customized}
+                {#if showEntryCustomBadge}
                   <span class="index-badge" data-testid="hashtree-index-custom-badge">Custom</span>
                 {/if}
               </span>
@@ -149,6 +307,7 @@
           </button>
 
           {#if expanded}
+            {@const rootMeta = rootMetaText(entry)}
             <div class="index-details" data-testid={`hashtree-index-details-${entry.id}`}>
               {#if entry.description}
                 <p class="index-description">{entry.description}</p>
@@ -158,22 +317,27 @@
                 <p class="index-error" role="status">{entry.error}</p>
               {/if}
 
-              {#if entry.rootNhash}
+              {#if rootHref}
                 <div class="detail-row">
                   <div class="detail-meta">
-                    <span class="detail-key">Active root</span>
-                    <code class="detail-code" title={entry.rootNhash} data-testid="hashtree-index-root">
-                      {formatHashtreeIndexRefShort(entry.rootNhash)}
-                    </code>
+                    <span class="detail-key">Explore index</span>
+                    {#if rootMeta}
+                      <span class="detail-subtext" data-testid="hashtree-index-root-meta">{rootMeta}</span>
+                    {/if}
                   </div>
-                  <CopyButton
-                    text={entry.rootNhash}
-                    label="Copy"
-                    copiedLabel="Copied"
-                    ariaLabel={`Copy ${entry.label} root`}
-                    title={`Copy ${entry.label} root`}
+                  <a
                     class="index-chip-button"
-                  />
+                    href={rootHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={rootHref}
+                    data-testid="hashtree-index-explore-root"
+                  >Open in Drive <span aria-hidden="true">↗</span></a>
+                </div>
+              {:else if rootMeta}
+                <div class="detail-meta">
+                  <span class="detail-key">Root status</span>
+                  <span class="detail-subtext" data-testid="hashtree-index-root-meta">{rootMeta}</span>
                 </div>
               {/if}
 
@@ -189,30 +353,41 @@
               {/if}
 
               <div class="refs-section">
-                <span class="detail-key">{entry.multiRef ? 'Configured indexes' : 'Configured index'}</span>
+                <span class="detail-key">
+                  {#if onChangeRefs}
+                    {entry.multiRef ? 'Configured indexes' : 'Configured index'}
+                  {:else}
+                    {entry.refs.length > 1 ? 'Trees' : 'Tree'}
+                  {/if}
+                </span>
                 <div class="refs-list">
                   {#each entry.refs as ref (ref)}
+                    {@const refHref = hashtreeIndexExplorerUrl(ref, explorerBaseUrl)}
                     <div class="ref-row" data-testid="hashtree-index-ref" data-ref={ref}>
-                      <code class="detail-code ref-code" title={ref}>{formatHashtreeIndexRefShort(ref)}</code>
-                      <div class="ref-actions">
-                        <CopyButton
-                          text={ref}
-                          label="Copy"
-                          copiedLabel="Copied"
-                          ariaLabel={`Copy ${ref}`}
-                          title={`Copy ${ref}`}
-                          class="index-chip-button"
-                        />
-                        {#if onChangeRefs && entry.multiRef && entry.refs.length > 1}
-                          <button
-                            type="button"
-                            class="index-remove-button"
-                            aria-label={`Remove ${ref}`}
-                            title={`Remove ${ref}`}
-                            onclick={() => removeRef(entry, ref)}
-                          >×</button>
-                        {/if}
-                      </div>
+                      {#if refHref}
+                        <a
+                          class="detail-code ref-link"
+                          href={refHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={refHref}
+                          data-testid="hashtree-index-ref-link"
+                        >
+                          <span class="ref-link-text">{formatHashtreeIndexRefShort(ref)}</span>
+                          <span class="ref-link-arrow" aria-hidden="true">↗</span>
+                        </a>
+                      {:else}
+                        <code class="detail-code ref-code" title={ref}>{formatHashtreeIndexRefShort(ref)}</code>
+                      {/if}
+                      {#if onChangeRefs && entry.multiRef && entry.refs.length > 1}
+                        <button
+                          type="button"
+                          class="index-remove-button"
+                          aria-label={`Remove ${ref}`}
+                          title={`Remove ${ref}`}
+                          onclick={() => removeRef(entry, ref)}
+                        >×</button>
+                      {/if}
                     </div>
                   {/each}
                 </div>
@@ -285,13 +460,13 @@
               onclick={() => void onRefreshAll?.()}
             >{anyRefreshing ? 'Refreshing…' : 'Refresh all'}</button>
           {/if}
-          {#if onResetAll && anyCustomized}
+          {#if hasResetAction}
             <button
               type="button"
               class="index-chip-button"
               data-testid="hashtree-indexes-reset-all"
-              onclick={() => onResetAll?.()}
-            >Reset all defaults</button>
+              onclick={handleResetFooter}
+            >{indexers && !onChangeRefs ? 'Reset default' : 'Reset all defaults'}</button>
           {/if}
         </div>
       </SettingsGroupItem>
@@ -300,6 +475,24 @@
 </div>
 
 <style>
+  .indexers-section {
+    display: grid;
+    gap: 0.6rem;
+    min-width: 0;
+  }
+
+  .indexers-header,
+  .indexer-main {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .indexer-main {
+    flex: 1;
+  }
+
   .index-item {
     display: grid;
     gap: 0.75rem;
@@ -324,6 +517,7 @@
   .index-chip-button:focus-visible,
   .index-primary-button:focus-visible,
   .index-remove-button:focus-visible,
+  .ref-link:focus-visible,
   .ref-input:focus-visible {
     outline: 2px solid var(--iris-settings-focus, rgb(139 92 246));
     outline-offset: 2px;
@@ -370,6 +564,7 @@
   }
 
   .index-badge {
+    flex: none;
     padding: 0.1rem 0.45rem;
     border-radius: 9999px;
     background: var(--iris-control, color-mix(in srgb, currentColor 12%, transparent));
@@ -445,6 +640,11 @@
     color: var(--iris-settings-muted, color-mix(in srgb, currentColor 60%, transparent));
   }
 
+  .detail-subtext {
+    font-size: 0.78rem;
+    color: var(--iris-settings-muted, color-mix(in srgb, currentColor 68%, transparent));
+  }
+
   .detail-code {
     display: block;
     overflow: hidden;
@@ -457,6 +657,33 @@
   .ref-code {
     min-width: 0;
     flex: 1;
+  }
+
+  .ref-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 0.35rem;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .ref-link:hover {
+    text-decoration: underline;
+  }
+
+  .ref-link-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ref-link-arrow {
+    flex: none;
+    color: var(--iris-settings-muted, color-mix(in srgb, currentColor 62%, transparent));
   }
 
   .stats-grid {
@@ -495,7 +722,6 @@
     min-width: 0;
   }
 
-  .ref-actions,
   .entry-actions,
   .group-footer {
     display: flex;
@@ -525,7 +751,10 @@
     color: var(--iris-settings-muted, color-mix(in srgb, currentColor 45%, transparent));
   }
 
-  :global(.index-chip-button) {
+  .index-chip-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
     flex: none;
     padding: 0.3rem 0.75rem;
     border: 0;
@@ -535,14 +764,15 @@
     font-size: 0.76rem;
     font-weight: 600;
     line-height: 1.25;
+    text-decoration: none;
     cursor: pointer;
   }
 
-  :global(.index-chip-button:hover:not(:disabled)) {
+  .index-chip-button:hover:not(:disabled) {
     background: var(--iris-settings-row-hover, color-mix(in srgb, currentColor 16%, transparent));
   }
 
-  :global(.index-chip-button:disabled) {
+  .index-chip-button:disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }

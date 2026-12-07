@@ -29,6 +29,8 @@ export interface HashtreeIndexEntry {
   stats?: readonly HashtreeIndexStat[];
 }
 
+export const DEFAULT_HASHTREE_EXPLORER_BASE_URL = 'https://drive.iris.to';
+
 const NPUB_PATTERN = /^npub1[ac-hj-np-z02-9]{58}$/;
 const NHASH_PATTERN = /^nhash1[ac-hj-np-z02-9]{50,256}$/;
 
@@ -128,6 +130,120 @@ export function normalizeHashtreeIndexRefList(
   return [...normalized];
 }
 
+/**
+ * Extract and normalize an indexer `npub1...` from a bare npub, `nostr:npub1...`,
+ * `htree://npub1...(/tree)`, `npub1.../tree`, or Iris Drive URL (`https://drive.iris.to/#/npub1...`).
+ */
+export function normalizeHashtreeIndexerNpub(input: unknown): string | null {
+  if (typeof input !== 'string') {
+    return null;
+  }
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 512) {
+    return null;
+  }
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(candidate)) {
+    const hashIndex = candidate.indexOf('#/');
+    if (hashIndex < 0) {
+      return null;
+    }
+    candidate = candidate.slice(hashIndex + 2);
+  } else if (/^htree:\/\//i.test(candidate)) {
+    candidate = candidate.slice('htree://'.length);
+  } else if (/^nostr:/i.test(candidate)) {
+    candidate = candidate.slice('nostr:'.length);
+  }
+  candidate = candidate.replace(/^\/+/, '');
+  if (!candidate) {
+    return null;
+  }
+  const slashIndex = candidate.indexOf('/');
+  const head = (slashIndex >= 0 ? candidate.slice(0, slashIndex) : candidate).toLowerCase();
+  const tail = slashIndex >= 0 ? candidate.slice(slashIndex + 1) : '';
+  if (!NPUB_PATTERN.test(head)) {
+    return null;
+  }
+  if (tail && cleanSubpath(tail) === null) {
+    return null;
+  }
+  return head;
+}
+
+/** Deduplicate and normalize a list of indexer `npub1...` strings. */
+export function normalizeHashtreeIndexerList(
+  npubs: unknown,
+  fallback: readonly string[] = [],
+): string[] {
+  if (!Array.isArray(npubs)) {
+    return normalizeHashtreeIndexerList([...fallback]);
+  }
+  const normalized = new Set<string>();
+  for (const item of npubs) {
+    const value = normalizeHashtreeIndexerNpub(item);
+    if (value) {
+      normalized.add(value);
+    }
+  }
+  if (normalized.size === 0 && fallback.length > 0) {
+    for (const item of fallback) {
+      const value = normalizeHashtreeIndexerNpub(item);
+      if (value) {
+        normalized.add(value);
+      }
+    }
+  }
+  return [...normalized];
+}
+
+export function areHashtreeIndexersDefault(
+  indexers: readonly string[],
+  defaultIndexers?: readonly string[],
+): boolean {
+  if (!defaultIndexers) {
+    return true;
+  }
+  const current = normalizeHashtreeIndexerList([...indexers]);
+  const defaults = normalizeHashtreeIndexerList([...defaultIndexers]);
+  return current.length === defaults.length && current.every((npub, index) => npub === defaults[index]);
+}
+
+/** Shorten an indexer `npub1...` for compact UI display. */
+export function formatHashtreeIndexerShort(npub: string): string {
+  const normalized = normalizeHashtreeIndexerNpub(npub);
+  const value = normalized ?? npub.trim();
+  return value.length <= 24 ? value : `${value.slice(0, 12)}…${value.slice(-6)}`;
+}
+
+/** Build a direct Iris Drive explorer URL (`https://drive.iris.to/#/...`) for an index ref, nhash, or npub. */
+export function hashtreeIndexExplorerUrl(
+  refOrNhashOrNpub: string | null | undefined,
+  baseUrl = DEFAULT_HASHTREE_EXPLORER_BASE_URL,
+): string | null {
+  if (!refOrNhashOrNpub) {
+    return null;
+  }
+  const trimmedBase = baseUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/\s]+/i.test(trimmedBase)) {
+    return null;
+  }
+  const parsed = parseHashtreeIndexRef(refOrNhashOrNpub);
+  if (parsed) {
+    if (parsed.kind === 'mutable') {
+      return `${trimmedBase}/#/${parsed.npub}/${parsed.path}`;
+    }
+    return parsed.path
+      ? `${trimmedBase}/#/${parsed.nhash}/${parsed.path}`
+      : `${trimmedBase}/#/${parsed.nhash}`;
+  }
+  const trimmed = refOrNhashOrNpub.trim();
+  const bare = trimmed.replace(/^(?:htree:\/\/|nostr:)/i, '').toLowerCase();
+  if (NPUB_PATTERN.test(bare)) {
+    return `${trimmedBase}/#/${bare}`;
+  }
+  return null;
+}
+
 /** Shorten a Hashtree index ref for compact UI display while preserving its tree name. */
 export function formatHashtreeIndexRefShort(ref: string): string {
   const parsed = parseHashtreeIndexRef(ref);
@@ -182,15 +298,15 @@ export function hashtreeIndexStatusLabel(status: HashtreeIndexStatus): string {
 export function hashtreeIndexSourceLabel(source: HashtreeIndexSource | undefined): string {
   switch (source) {
     case 'relay':
-      return 'Relay';
+      return 'Root via relay';
     case 'fips':
-      return 'FIPS peer';
+      return 'Root via FIPS peer';
     case 'cache':
-      return 'Local cache';
+      return 'Cached root';
     case 'bundled':
-      return 'Bundled';
+      return 'Bundled root';
     case 'pinned':
-      return 'Pinned';
+      return 'Pinned root';
     case 'none':
     default:
       return '';

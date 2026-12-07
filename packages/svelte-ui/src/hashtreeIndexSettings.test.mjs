@@ -3,17 +3,24 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { compile } from 'svelte/compiler';
 import {
+  areHashtreeIndexersDefault,
   areHashtreeIndexRefsDefault,
+  DEFAULT_HASHTREE_EXPLORER_BASE_URL,
   formatHashtreeIndexAge,
+  formatHashtreeIndexerShort,
   formatHashtreeIndexRefShort,
+  hashtreeIndexExplorerUrl,
   hashtreeIndexSourceLabel,
   hashtreeIndexStatusLabel,
+  normalizeHashtreeIndexerList,
+  normalizeHashtreeIndexerNpub,
   normalizeHashtreeIndexRef,
   normalizeHashtreeIndexRefList,
   parseHashtreeIndexRef,
 } from './hashtreeIndexSettings.ts';
 
 const sampleNpub = 'npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0';
+const secondNpub = 'npub1g53mukxnjkcmr94fhryzkqutdz2ukq4ks0gvy5af25rgmwsl4ngq43drvk';
 const sampleNhash = 'nhash1qqsxuw5pvyautrqxwp5famxvz9k77mw303seesy39tlske23fw490cc9yyqmqnycdaj74tak6ztgxe2xelclx8fxypx9qxt2rhl2a4vf9yx0lygsgvrny';
 
 test('normalizes valid mutable and immutable Hashtree index refs and rejects invalid inputs', () => {
@@ -89,12 +96,63 @@ test('deduplicates ref lists, checks defaults, and formats compact labels and ag
   assert.equal(hashtreeIndexStatusLabel('cached'), 'Cached');
   assert.equal(hashtreeIndexStatusLabel('resolving'), 'Resolving');
   assert.equal(hashtreeIndexStatusLabel('unavailable'), 'Unavailable');
-  assert.equal(hashtreeIndexSourceLabel('fips'), 'FIPS peer');
-  assert.equal(hashtreeIndexSourceLabel('relay'), 'Relay');
-  assert.equal(hashtreeIndexSourceLabel('cache'), 'Local cache');
-  assert.equal(hashtreeIndexSourceLabel('bundled'), 'Bundled');
-  assert.equal(hashtreeIndexSourceLabel('pinned'), 'Pinned');
+  assert.equal(hashtreeIndexSourceLabel('fips'), 'Root via FIPS peer');
+  assert.equal(hashtreeIndexSourceLabel('relay'), 'Root via relay');
+  assert.equal(hashtreeIndexSourceLabel('cache'), 'Cached root');
+  assert.equal(hashtreeIndexSourceLabel('bundled'), 'Bundled root');
+  assert.equal(hashtreeIndexSourceLabel('pinned'), 'Pinned root');
   assert.equal(hashtreeIndexSourceLabel('none'), '');
+
+  assert.equal(
+    hashtreeIndexExplorerUrl(sampleNpub),
+    `${DEFAULT_HASHTREE_EXPLORER_BASE_URL}/#/${sampleNpub}`,
+  );
+  assert.equal(
+    hashtreeIndexExplorerUrl(`nostr:${sampleNpub.toUpperCase()}`),
+    `${DEFAULT_HASHTREE_EXPLORER_BASE_URL}/#/${sampleNpub}`,
+  );
+  assert.equal(
+    hashtreeIndexExplorerUrl(sampleNhash),
+    `${DEFAULT_HASHTREE_EXPLORER_BASE_URL}/#/${sampleNhash}`,
+  );
+  assert.equal(
+    hashtreeIndexExplorerUrl(`htree://${sampleNpub}/nostr-event-index`),
+    `${DEFAULT_HASHTREE_EXPLORER_BASE_URL}/#/${sampleNpub}/nostr-event-index`,
+  );
+  assert.equal(
+    hashtreeIndexExplorerUrl(`htree://${sampleNhash}/events`, 'https://drive.example/'),
+    `https://drive.example/#/${sampleNhash}/events`,
+  );
+  assert.equal(hashtreeIndexExplorerUrl('javascript:alert(1)'), null);
+  assert.equal(hashtreeIndexExplorerUrl(sampleNhash, 'javascript:alert(1)'), null);
+});
+
+test('normalizes indexer npubs, deduplicates lists, and checks defaults', () => {
+  assert.equal(normalizeHashtreeIndexerNpub(` ${sampleNpub.toUpperCase()} `), sampleNpub);
+  assert.equal(normalizeHashtreeIndexerNpub(`nostr:${sampleNpub}`), sampleNpub);
+  assert.equal(normalizeHashtreeIndexerNpub(`htree://${sampleNpub}/nostr-event-index`), sampleNpub);
+  assert.equal(normalizeHashtreeIndexerNpub(`${sampleNpub}/profile-search`), sampleNpub);
+  assert.equal(
+    normalizeHashtreeIndexerNpub(`https://drive.iris.to/#/${sampleNpub}/nostr-event-index`),
+    sampleNpub,
+  );
+  assert.equal(normalizeHashtreeIndexerNpub(sampleNhash), null);
+  assert.equal(normalizeHashtreeIndexerNpub(`${sampleNpub}/../secret`), null);
+  assert.equal(normalizeHashtreeIndexerNpub('https://drive.iris.to/no-hash'), null);
+
+  assert.deepEqual(
+    normalizeHashtreeIndexerList([
+      sampleNpub.toUpperCase(),
+      `htree://${sampleNpub}/nostr-event-index`,
+      'invalid',
+      secondNpub,
+    ], [sampleNpub]),
+    [sampleNpub, secondNpub],
+  );
+  assert.deepEqual(normalizeHashtreeIndexerList(['invalid'], [sampleNpub]), [sampleNpub]);
+  assert.equal(areHashtreeIndexersDefault([`nostr:${sampleNpub}`], [sampleNpub]), true);
+  assert.equal(areHashtreeIndexersDefault([sampleNpub, secondNpub], [sampleNpub]), false);
+  assert.equal(formatHashtreeIndexerShort(sampleNpub), 'npub1yscmnna…nx6dm0');
 });
 
 test('exports HashtreeIndexSettings component and pure helper module cleanly', () => {
@@ -113,7 +171,7 @@ test('exports HashtreeIndexSettings component and pure helper module cleanly', (
   assert.match(indexSource, /HashtreeIndexSettings\.svelte/);
   assert.match(indexSource, /hashtreeIndexSettings/);
   assert.match(componentSource, /SettingsGroup/);
-  assert.match(componentSource, /CopyButton/);
+  assert.match(componentSource, /hashtree-index-explore-root/);
   assert.match(componentSource, /hashtree-index-row/);
 
   for (const generate of ['client', 'server']) {
