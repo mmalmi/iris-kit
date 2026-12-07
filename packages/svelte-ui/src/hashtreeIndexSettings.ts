@@ -26,6 +26,7 @@ export interface HashtreeIndexEntry {
   updatedAt?: number | null;
   lastCheckedAt?: number | null;
   error?: string | null;
+  summaryStat?: string | null;
   stats?: readonly HashtreeIndexStat[];
 }
 
@@ -255,6 +256,39 @@ export function formatHashtreeIndexRefShort(ref: string): string {
   }
   const shortHash = `${parsed.nhash.slice(0, 14)}…${parsed.nhash.slice(-8)}`;
   return parsed.path ? `${shortHash}/${parsed.path}` : shortHash;
+}
+
+export function formatHashtreeIndexCompactNumber(count: number): string {
+  if (!Number.isFinite(count) || count < 0) {
+    return '0';
+  }
+  const whole = Math.floor(count);
+  if (whole < 1_000) {
+    return String(whole);
+  }
+  if (whole < 1_000_000) {
+    const k = whole / 1_000;
+    return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}K`;
+  }
+  if (whole < 1_000_000_000) {
+    const m = whole / 1_000_000;
+    return `${m >= 100 ? Math.round(m) : Number(m.toFixed(1))}M`;
+  }
+  const b = whole / 1_000_000_000;
+  return `${b >= 100 ? Math.round(b) : Number(b.toFixed(1))}B`;
+}
+
+export function formatHashtreeIndexCount(
+  count: number | null | undefined,
+  singular: string,
+  plural = `${singular}s`,
+): string | null {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
+    return null;
+  }
+  const whole = Math.floor(count);
+  const label = whole === 1 ? singular : plural;
+  return `${formatHashtreeIndexCompactNumber(whole)} ${label}`;
 }
 
 /** Format a Unix-seconds timestamp as a compact relative age string. */

@@ -163,6 +163,9 @@
 
   function summaryText(entry: HashtreeIndexEntry): string {
     const parts = [hashtreeIndexStatusLabel(entry.status)];
+    if (entry.summaryStat) {
+      parts.push(entry.summaryStat);
+    }
     if (entry.updatedAt) {
       parts.push(formatHashtreeIndexAge(entry.updatedAt, nowMs));
     }

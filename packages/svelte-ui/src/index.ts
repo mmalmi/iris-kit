@@ -25,6 +25,8 @@ export {
   areHashtreeIndexRefsDefault,
   DEFAULT_HASHTREE_EXPLORER_BASE_URL,
   formatHashtreeIndexAge,
+  formatHashtreeIndexCompactNumber,
+  formatHashtreeIndexCount,
   formatHashtreeIndexerShort,
   formatHashtreeIndexRefShort,
   hashtreeIndexExplorerUrl,

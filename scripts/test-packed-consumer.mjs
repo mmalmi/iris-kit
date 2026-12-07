@@ -98,6 +98,8 @@ import {
 import {
     areHashtreeIndexersDefault,
     areHashtreeIndexRefsDefault,
+    formatHashtreeIndexCompactNumber,
+    formatHashtreeIndexCount,
     formatHashtreeIndexerShort,
     formatHashtreeIndexRefShort,
     hashtreeIndexExplorerUrl,
@@ -139,6 +141,8 @@ if (normalizeHashtreeIndexRef("htree://" + sampleIndexRef) !== sampleIndexRef
     || hashtreeIndexExplorerUrl(sampleIndexNpub) !== "https://drive.iris.to/#/" + sampleIndexNpub
     || hashtreeIndexExplorerUrl(sampleIndexRef) !== "https://drive.iris.to/#/" + sampleIndexRef
     || formatHashtreeIndexerShort(sampleIndexNpub) !== "npub1yscmnna…nx6dm0"
+    || formatHashtreeIndexCompactNumber(30_578_053) !== "30.6M"
+    || formatHashtreeIndexCount(9_792, "profile") !== "9.8K profiles"
     || !formatHashtreeIndexRefShort(sampleIndexRef).endsWith("/nostr-event-index")) {
     throw new Error("svelte-ui hashtreeIndexSettings TS mismatch");
 }

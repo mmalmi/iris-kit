@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.34
+
+- Release `@iris/svelte-ui` 0.1.12:
+  - Add optional `summaryStat` support on `HashtreeIndexEntry` in `HashtreeIndexSettings.svelte` (so collapsed rows show real index counts like `Available · 30.6M events · 1m ago`) and export `formatHashtreeIndexCompactNumber` and `formatHashtreeIndexCount`.
+
 ## runtime-v0.2.33
 
 - Release `@iris/svelte-ui` 0.1.11:

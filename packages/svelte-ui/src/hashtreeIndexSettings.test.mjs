@@ -7,6 +7,8 @@ import {
   areHashtreeIndexRefsDefault,
   DEFAULT_HASHTREE_EXPLORER_BASE_URL,
   formatHashtreeIndexAge,
+  formatHashtreeIndexCompactNumber,
+  formatHashtreeIndexCount,
   formatHashtreeIndexerShort,
   formatHashtreeIndexRefShort,
   hashtreeIndexExplorerUrl,
@@ -91,6 +93,15 @@ test('deduplicates ref lists, checks defaults, and formats compact labels and ag
   assert.equal(formatHashtreeIndexAge(1_700_000_000 - 7_200, nowMs), '2h ago');
   assert.equal(formatHashtreeIndexAge(1_700_000_000 - 3 * 86_400, nowMs), '3d ago');
   assert.equal(formatHashtreeIndexAge(null, nowMs), 'Unknown');
+  assert.equal(formatHashtreeIndexCompactNumber(0), '0');
+  assert.equal(formatHashtreeIndexCompactNumber(942), '942');
+  assert.equal(formatHashtreeIndexCompactNumber(9_792), '9.8K');
+  assert.equal(formatHashtreeIndexCompactNumber(125_400), '125K');
+  assert.equal(formatHashtreeIndexCompactNumber(30_578_053), '30.6M');
+  assert.equal(formatHashtreeIndexCount(1, 'event'), '1 event');
+  assert.equal(formatHashtreeIndexCount(30_578_053, 'event'), '30.6M events');
+  assert.equal(formatHashtreeIndexCount(84_237, 'entry', 'entries'), '84.2K entries');
+  assert.equal(formatHashtreeIndexCount(null, 'event'), null);
 
   assert.equal(hashtreeIndexStatusLabel('available'), 'Available');
   assert.equal(hashtreeIndexStatusLabel('cached'), 'Cached');
