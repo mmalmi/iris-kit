@@ -96,6 +96,13 @@ import {
     reloadOnControllerChange,
 } from "@iris/svelte-ui/chunkRecovery";
 import {
+    areHashtreeIndexRefsDefault,
+    formatHashtreeIndexRefShort,
+    hashtreeIndexStatusLabel,
+    normalizeHashtreeIndexRef,
+    type HashtreeIndexEntry,
+} from "@iris/svelte-ui/hashtreeIndexSettings";
+import {
     createDenyProxy,
     createIsolatedBrowserFixture,
     proxyBypass,
@@ -115,6 +122,23 @@ if (extractEntryModuleSrc('<script type="module" src="/assets/index-12345678.js"
 if (typeof installChunkRecovery !== "function" || typeof loadWithChunkRecovery !== "function"
     || typeof reloadIfAppUpdated !== "function" || typeof reloadOnControllerChange !== "function") {
     throw new Error("svelte-ui chunkRecovery exports missing");
+}
+const sampleIndexRef = "npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/nostr-event-index";
+if (normalizeHashtreeIndexRef("htree://" + sampleIndexRef) !== sampleIndexRef
+    || !areHashtreeIndexRefsDefault([sampleIndexRef], [sampleIndexRef])
+    || hashtreeIndexStatusLabel("cached") !== "Cached"
+    || !formatHashtreeIndexRefShort(sampleIndexRef).endsWith("/nostr-event-index")) {
+    throw new Error("svelte-ui hashtreeIndexSettings TS mismatch");
+}
+const _indexEntryCheck: HashtreeIndexEntry = {
+    id: "events",
+    label: "Events",
+    refs: [sampleIndexRef],
+    status: "available",
+    source: "relay",
+};
+if (!_indexEntryCheck.id) {
+    throw new Error("svelte-ui HashtreeIndexEntry type mismatch");
 }
 if (parseSharedLoginParam("https://social.iris.to/?irisLogin=1") !== true) {
     throw new Error("identity sharedLogin param mismatch");
@@ -160,6 +184,7 @@ writeFileSync(
     join(fixtureDir, "verify-runtime.mjs"),
     `import { createContactMemoryStore } from "@iris/svelte-ui/contactMemoryStore";
 import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
+import { normalizeHashtreeIndexRef } from "@iris/svelte-ui/hashtreeIndexSettings";
 import { createSharedLoginAppHelper, parseSharedLoginParam } from "@iris/identity/sharedLogin";
 import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
 import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
@@ -184,6 +209,10 @@ if (store.get("a".repeat(64), "b".repeat(64))?.accepted_name !== "Bob") {
 }
 if (extractEntryModuleSrc('<script type="module" src="/assets/index-abcdef12.js"></script>') !== "/assets/index-abcdef12.js") {
     throw new Error("svelte-ui chunkRecovery runtime mismatch");
+}
+if (normalizeHashtreeIndexRef("htree://npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/profile-search")
+    !== "npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/profile-search") {
+    throw new Error("svelte-ui hashtreeIndexSettings runtime mismatch");
 }
 if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "function"
     || typeof ensureMissingHashedAsset404 !== "function" || !isHashedAssetPath("/assets/app-12345678.js")

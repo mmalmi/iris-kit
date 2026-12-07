@@ -19,6 +19,23 @@ export { default as ProxyImg } from './ProxyImg.svelte';
 export { default as SocialDistanceBadge } from './SocialDistanceBadge.svelte';
 export { default as SettingsGroup } from './SettingsGroup.svelte';
 export { default as SettingsGroupItem } from './SettingsGroupItem.svelte';
+export { default as HashtreeIndexSettings } from './HashtreeIndexSettings.svelte';
+export {
+  areHashtreeIndexRefsDefault,
+  formatHashtreeIndexAge,
+  formatHashtreeIndexRefShort,
+  hashtreeIndexSourceLabel,
+  hashtreeIndexStatusLabel,
+  normalizeHashtreeIndexRef,
+  normalizeHashtreeIndexRefList,
+  parseHashtreeIndexRef,
+  type HashtreeIndexEntry,
+  type HashtreeIndexRefKind,
+  type HashtreeIndexSource,
+  type HashtreeIndexStat,
+  type HashtreeIndexStatus,
+  type ParsedHashtreeIndexRef,
+} from './hashtreeIndexSettings';
 export { default as UserRow } from './UserRow.svelte';
 export {
   clearCopyReset,

@@ -1,5 +1,11 @@
 # Changelog
 
+## runtime-v0.2.32
+
+- Release `@iris/svelte-ui` 0.1.10:
+  - Add reusable `HashtreeIndexSettings.svelte` component (built on `SettingsGroup`, `SettingsGroupItem`, and `CopyButton`) for viewing Hashtree index availability, root provenance, freshness, copyable active `nhash`, cheap per-index stats, and configuring/resetting mutable (`npub1.../tree`) or pinned immutable (`nhash1...` / `htree://nhash1...`) index URLs across all Svelte Iris apps.
+  - Add zero-dependency `@iris/svelte-ui/hashtreeIndexSettings` pure TypeScript helpers (`parseHashtreeIndexRef`, `normalizeHashtreeIndexRef`, `normalizeHashtreeIndexRefList`, `formatHashtreeIndexRefShort`, `formatHashtreeIndexAge`, `hashtreeIndexStatusLabel`, `hashtreeIndexSourceLabel`, `areHashtreeIndexRefsDefault`).
+
 ## runtime-v0.2.31
 
 - Release `@iris/identity` 0.6.0:

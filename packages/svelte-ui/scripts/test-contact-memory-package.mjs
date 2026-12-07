@@ -15,6 +15,7 @@ try {
     import { emptyContactMemory, observeContactName } from '@iris/svelte-ui/contactMemory';
     import { createContactMemoryStore } from '@iris/svelte-ui/contactMemoryStore';
     import { extractEntryModuleSrc, installChunkRecovery, reloadOnControllerChange } from '@iris/svelte-ui/chunkRecovery';
+    import { normalizeHashtreeIndexRef, hashtreeIndexStatusLabel } from '@iris/svelte-ui/hashtreeIndexSettings';
     assert.equal(observeContactName(emptyContactMemory(), 'Alice').accepted_name, 'Alice');
     const data = new Map();
     const store = createContactMemoryStore({getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v)});
@@ -23,6 +24,11 @@ try {
     assert.equal(extractEntryModuleSrc('<script type="module" src="/assets/index-12345678.js"></script>'), '/assets/index-12345678.js');
     assert.equal(typeof installChunkRecovery, 'function');
     assert.equal(typeof reloadOnControllerChange, 'function');
+    assert.equal(
+      normalizeHashtreeIndexRef('htree://npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/nostr-event-index'),
+      'npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/nostr-event-index',
+    );
+    assert.equal(hashtreeIndexStatusLabel('available'), 'Available');
     console.log('Packed svelte-ui TS subpath imports pass in Node');
   `], {cwd: fixture, stdio: 'inherit'});
 } finally {

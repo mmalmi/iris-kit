@@ -1,6 +1,6 @@
 {
   "name": "@iris/svelte-ui",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -133,6 +133,14 @@
     "./PublicProfileEditor.svelte": {
       "svelte": "./src/PublicProfileEditor.svelte",
       "default": "./src/PublicProfileEditor.svelte"
+    },
+    "./HashtreeIndexSettings.svelte": {
+      "svelte": "./src/HashtreeIndexSettings.svelte",
+      "default": "./src/HashtreeIndexSettings.svelte"
+    },
+    "./hashtreeIndexSettings": {
+      "types": "./src/hashtreeIndexSettings.ts",
+      "default": "./dist/hashtreeIndexSettings.js"
     }
   },
   "files": [
