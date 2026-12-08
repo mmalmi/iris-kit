@@ -37,7 +37,7 @@ writeFileSync(
                 "@iris/calls": `file:${calls}`,
                 "@iris/svelte-ui": `file:${svelteUi}`,
                 "@iris/release-tools": `file:${releaseTools}`,
-                "@fips/core": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz",
+                "@fips/core": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.72/fips-core-0.0.67.tgz",
                 "@noble/hashes": "^2.4.0",
                 typescript: "5.9.3",
             },

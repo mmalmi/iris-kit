@@ -20,8 +20,8 @@ importers:
   packages/calls:
     devDependencies:
       '@fips/core':
-        specifier: https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz
-        version: https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz
+        specifier: https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.72/fips-core-0.0.67.tgz
+        version: https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.72/fips-core-0.0.67.tgz
       '@noble/hashes':
         specifier: ^2.4.0
         version: 2.4.0
@@ -267,9 +267,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@fips/core@https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz':
-    resolution: {integrity: sha512-TMJyKDXPvti83C1Im0h96a/ysf9Cz47jnfFAt3RfVb2KnQ6F3xejnjihzvPPN+T0gFVK6bWnYVdWBCgMIzds5g==, tarball: https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz}
-    version: 0.0.65
+  '@fips/core@https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.72/fips-core-0.0.67.tgz':
+    resolution: {integrity: sha512-PjwLk/J/wxOjZ3woP5THeRLv5lkttE+B780NHvG5EQQ/hfj0opMUhAH29duZfYUIFkMQtZbPjpZEjyx+h9Ouxg==, tarball: https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.72/fips-core-0.0.67.tgz}
+    version: 0.0.67
 
   '@fips/tcp@https://github.com/mmalmi/fips-tcp/releases/download/fips-tcp-ts-v0.2.6/fips-tcp-0.2.6.tgz':
     resolution: {tarball: https://github.com/mmalmi/fips-tcp/releases/download/fips-tcp-ts-v0.2.6/fips-tcp-0.2.6.tgz}
@@ -911,12 +911,11 @@ snapshots:
   '@esbuild/win32-x64@0.28.1':
     optional: true
 
-  '@fips/core@https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz':
+  '@fips/core@https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.72/fips-core-0.0.67.tgz':
     dependencies:
       '@noble/ciphers': 1.3.0
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.2
-      '@scure/base': 2.4.0
 
   '@fips/tcp@https://github.com/mmalmi/fips-tcp/releases/download/fips-tcp-ts-v0.2.6/fips-tcp-0.2.6.tgz': {}
 
@@ -929,13 +928,13 @@ snapshots:
     dependencies:
       '@msgpack/msgpack': 3.1.3
       '@noble/hashes': 2.4.0
-      '@scure/base': 2.0.0
+      '@scure/base': 2.4.0
 
   '@hashtree/core@https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.66/hashtree-core-0.4.4.tgz':
     dependencies:
       '@msgpack/msgpack': 3.1.3
       '@noble/hashes': 2.4.0
-      '@scure/base': 2.0.0
+      '@scure/base': 2.4.0
 
   '@hashtree/core@https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz':
     dependencies:
