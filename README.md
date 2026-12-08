@@ -9,6 +9,7 @@ Source: <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acnt
 - `@iris/profile-events`: dependency-free helpers for editing a Nostr profile and comparing signed profile and follow-list payloads.
 - `@iris/nostr-content`: dependency-free Nostr mention (`nostr:` and `@npub1...`/`@nprofile1...`), NIP-19/NIP-21/NIP-27 reference, URL/media/YouTube/Hashtree embed, NIP-92 `imeta`, NIP-30 custom emoji, BlurHash, and content tokenizer helpers.
 - `@iris/identity`: shared NostrIdentity key, session, device-approval, and NIP-46 remote-signer helpers.
+- `@iris/calls`: shared Iris Call Protocol (IC03/IC04), ChaCha20-Poly1305 SFrame E2EE, directional ECDH sender-key wrapping, BIP-340 origin commitments, blind selective forwarder, HRW topology, viewport subscriptions, bitrate adaptation, quality ladders, AudioWorklet processor, and pinned libopus WASM codec (`CallOpus`).
 - `@iris/svelte-ui`: shared Svelte identity UI.
 - `@iris/release-tools`: release, Cloudflare static-asset worker/deploy, lockfile verification, Hashtree path, deny-proxy isolated browser, and Negentropy graph-policy relay helpers used by standalone web apps.
 - `@iris/hashtree-app`: shared Hashtree app runtime helpers (service worker file bridge, response header hardening, stream writer, playable media classification/sniffing, transport usage ledger, hash router, debug logging, relays, profile edits) and small Svelte 5 UI components.

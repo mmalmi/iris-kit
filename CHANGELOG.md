@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.35
+
+- Release `@iris/calls` 0.1.0:
+  - Unify shared Iris Call Protocol primitives across `iris-chat` and `iris-meet`: IC03 1:1 framing/control/NACK (`protocolV3`), IC04 group framing with 256-frame sliding anti-replay and deferred AEAD verification (`protocolV4`), ChaCha20-Poly1305 SFrame E2EE + directional ECDH sender-key wrapping + BIP-340 origin commitments (`crypto`), embedded blind selective forwarder (`forwarder`), HRW helper topology (`topology`), receiver-driven viewport subscriptions and layer guard (`subscriptions`), adaptive video bitrate controller (`adaptation`), multi-layer quality ladders (`quality`), `AudioWorklet` capture/playback module (`audioWorklet`), and pinned streaming single-module libopus WASM codec (`opus`).
+
 ## runtime-v0.2.34
 
 - Release `@iris/svelte-ui` 0.1.12:

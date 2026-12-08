@@ -19,6 +19,7 @@ function packedPackage(pattern) {
 const identity = packedPackage(/^iris-identity-\d.*\.tgz$/);
 const profileEvents = packedPackage(/^iris-profile-events-\d.*\.tgz$/);
 const nostrContent = packedPackage(/^iris-nostr-content-\d.*\.tgz$/);
+const calls = packedPackage(/^iris-calls-\d.*\.tgz$/);
 const svelteUi = packedPackage(/^iris-svelte-ui-\d.*\.tgz$/);
 const releaseTools = packedPackage(/^iris-release-tools-\d.*\.tgz$/);
 
@@ -33,8 +34,11 @@ writeFileSync(
                 "@iris/identity": `file:${identity}`,
                 "@iris/profile-events": `file:${profileEvents}`,
                 "@iris/nostr-content": `file:${nostrContent}`,
+                "@iris/calls": `file:${calls}`,
                 "@iris/svelte-ui": `file:${svelteUi}`,
                 "@iris/release-tools": `file:${releaseTools}`,
+                "@fips/core": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.70/fips-core-0.0.65.tgz",
+                "@noble/hashes": "^2.4.0",
                 typescript: "5.9.3",
             },
             overrides: {
@@ -116,6 +120,29 @@ import {
     type DenyProxy,
     type RejectedProxyRequest,
 } from "@iris/release-tools/isolatedBrowser";
+import {
+    CALL_CODEC,
+    CALL_PORT,
+    CallAdaptation,
+    CallForwarder,
+    CallMediaReceiver,
+    CallOpus,
+    CallTopology,
+    CallV4Receiver,
+    FLAG_ENCRYPTED,
+    FLAG_KEYFRAME,
+    LAYER_PROFILES,
+    SenderKeyRing,
+    TRACK_VIDEO_HIGH,
+    callAudioWorklet,
+    computeRoomTag,
+    encodeCallV4,
+    isDtxPacket,
+    openCallV4Frame,
+    sealCallV4Frame,
+    senderTagFromPeer,
+} from "@iris/calls";
+import { computeViewportSubscriptions } from "@iris/calls/subscriptions";
 
 const draft = buildRawProfileDraft(null, { name: '"Alice"', count: "9007199254740995" }, 100);
 const fields = readRawProfileFields(draft.content);
@@ -194,6 +221,35 @@ const _proxyCheck: (p: DenyProxy, r: RejectedProxyRequest) => boolean = (p, r) =
 if (!_proxyCheck({ url: "http://127.0.0.1:1", rejected: [], close: async () => {} }, { method: "CONNECT", target: "x" })) {
     throw new Error("release-tools isolatedBrowser type helper mismatch");
 }
+const callRoomTag = computeRoomTag("packed-consumer-room");
+const callPeer = "02" + "ab".repeat(32);
+const callSenderTag = senderTagFromPeer(callPeer);
+const callRing = new SenderKeyRing(callRoomTag);
+const { epoch: callEpoch } = callRing.rotateLocalEpoch();
+const callHeader = {
+    roomTag: callRoomTag,
+    senderTag: callSenderTag,
+    trackId: TRACK_VIDEO_HIGH,
+    flags: FLAG_ENCRYPTED | FLAG_KEYFRAME,
+    keyEpoch: callEpoch,
+    seq: 1,
+    timestampUs: 1000,
+};
+const callPlain = new Uint8Array([0, 0, 0, 1, 0x65, 42]);
+const callCipher = sealCallV4Frame(callRing.localMediaKey()!, callHeader, callPlain);
+const callPkts = encodeCallV4({ ...callHeader, payload: callCipher });
+const callRx = new CallV4Receiver(callRoomTag, true);
+const callFrame = callRx.receive(callPkts[0]!, 100);
+if (!callFrame || !openCallV4Frame(callRing.localMediaKey()!, callFrame, callFrame.payload) || !callRx.acceptVerified(callFrame, 100)) {
+    throw new Error("calls IC04 roundtrip mismatch");
+}
+const callSubs = computeViewportSubscriptions({ peers: [{ peer: callPeer, videoEnabled: true, screenSharing: false }], focusedPeer: null });
+if (CALL_PORT !== 39511 || CALL_CODEC !== "opus-h264-v3" || LAYER_PROFILES.low.maxWidth !== 480 || !callAudioWorklet.includes("iris-call-audio")
+    || callSubs.get(callPeer)?.video !== "high" || !isDtxPacket(new Uint8Array([0xf8]))
+    || typeof CallMediaReceiver !== "function" || typeof CallForwarder !== "function"
+    || typeof CallTopology !== "function" || typeof CallAdaptation !== "function" || typeof CallOpus.open !== "function") {
+    throw new Error("calls exports mismatch");
+}
 `,
 );
 writeFileSync(
@@ -213,6 +269,7 @@ import { createHttpsStaticAssetsWorker } from "@iris/release-tools/staticAssetsW
 import { verifyDependencyLock } from "@iris/release-tools/verifyDependencyLock";
 import { encodeNpub, tokenizeNostrContent } from "@iris/nostr-content";
 import { isValidBlurhash } from "@iris/nostr-content/blurhash";
+import { CallOpus } from "@iris/calls/opus";
 
 const values = new Map();
 const store = createContactMemoryStore({
@@ -246,6 +303,17 @@ const runtimeNpub = encodeNpub("b".repeat(64));
 if (tokenizeNostrContent("@" + runtimeNpub)[0]?.type !== "mention" || !isValidBlurhash("LEHV6nWB2yk8pyo0adR*.7kCMdnj")) {
     throw new Error("nostr-content runtime mismatch");
 }
+const packedOpus = await CallOpus.open();
+try {
+    const pcm = new Float32Array(960);
+    const pkt = packedOpus.encode(pcm);
+    const out = packedOpus.decode(pkt);
+    if (!pkt.length || !out || out.length !== 960) {
+        throw new Error("calls CallOpus packed runtime mismatch");
+    }
+} finally {
+    packedOpus.close();
+}
 `,
 );
 
@@ -267,7 +335,7 @@ try {
         stdio: "inherit",
     });
     process.stdout.write(
-        `Packed NodeNext consumer passed: ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
+        `Packed NodeNext consumer passed: ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(calls)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
     );
     if (process.env.IRIS_KIT_KEEP_CONSUMER !== "1") rmSync(fixtureDir, { recursive: true, force: true });
 } catch (error) {
