@@ -372,13 +372,16 @@ export class OriginCommitVerifier {
     let verified = 0
     let forged = 0
     const forgedPeers = new Set<string>()
-    const maxCommittedByTrackEpoch = new Map<string, number>()
+    const spanByTrackEpoch = new Map<string, { min: number; max: number }>()
     for (const entry of commit.entries) {
       const teKey = `${entry.trackId}:${entry.keyEpoch}`
-      const prevMax = maxCommittedByTrackEpoch.get(teKey)
       const seq = entry.seq >>> 0
-      if (prevMax === undefined || ((seq - prevMax) >>> 0) < 0x80000000) {
-        maxCommittedByTrackEpoch.set(teKey, seq)
+      const span = spanByTrackEpoch.get(teKey)
+      if (!span) {
+        spanByTrackEpoch.set(teKey, { min: seq, max: seq })
+      } else {
+        if (((span.min - seq) >>> 0) < 0x80000000) span.min = seq
+        if (((seq - span.max) >>> 0) < 0x80000000) span.max = seq
       }
       if (!perSender) continue
       const key = `${entry.trackId}:${entry.keyEpoch}:${seq}`
@@ -391,14 +394,21 @@ export class OriginCommitVerifier {
         if (seen.ingressPeer) forgedPeers.add(seen.ingressPeer)
       }
     }
-    // Detect uncommitted forged frames injected behind the sender's latest committed sequence.
+    // Detect uncommitted forged frames strictly inside this signed batch's [min, max] span.
+    // Frames older than span.min may belong to a dropped or reordered earlier commit over
+    // unreliable datagrams, so leave recent ones for late-arriving commits and prune very old ones.
     if (perSender) {
       for (const [key, seen] of perSender) {
-        const maxSeq = maxCommittedByTrackEpoch.get(`${seen.trackId}:${seen.keyEpoch}`)
-        if (maxSeq !== undefined && seen.seq !== maxSeq && ((maxSeq - seen.seq) >>> 0) < 0x80000000) {
+        const span = spanByTrackEpoch.get(`${seen.trackId}:${seen.keyEpoch}`)
+        if (!span) continue
+        const afterMin = seen.seq !== span.min && ((seen.seq - span.min) >>> 0) < 0x80000000
+        const beforeMax = seen.seq !== span.max && ((span.max - seen.seq) >>> 0) < 0x80000000
+        if (afterMin && beforeMax) {
           perSender.delete(key)
           forged++
           if (seen.ingressPeer) forgedPeers.add(seen.ingressPeer)
+        } else if (seen.seq !== span.min && ((span.min - seen.seq) >>> 0) > 128 && ((span.min - seen.seq) >>> 0) < 0x80000000) {
+          perSender.delete(key)
         }
       }
     }

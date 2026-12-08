@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.38
+
+- Release `@iris/calls` 0.1.3:
+  - Make `OriginCommitVerifier` resilient to dropped and reordered `origin_commit` datagrams over unreliable WebRTC/UDP by scoping uncommitted-frame forgery checks strictly to each signed commit's `[minSeq, maxSeq]` span (preventing false-positive helper evictions while preserving hash-tamper and in-span forgery detection with `forgedPeers` attribution).
+
 ## runtime-v0.2.37
 
 - Release `@iris/calls` 0.1.2:

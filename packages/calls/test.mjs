@@ -165,6 +165,41 @@ test('IC04 directional ECDH sender key wrap rejects reflected direction and veri
   assert.equal(verified.ok, true)
   assert.equal(verified.verified, 1)
   assert.equal(verified.forged, 0)
+
+  // Reordered or dropped earlier origin commits must not cause false forgery alerts.
+  const h2 = { ...header, seq: 2, timestampUs: 66666 }
+  const h3 = { ...header, seq: 3, timestampUs: 99999 }
+  const ct2 = sealCallV4Frame(ring.localMediaKey(), h2, new Uint8Array([0, 0, 0, 1, 0x41, 2]))
+  const ct3 = sealCallV4Frame(ring.localMediaKey(), h3, new Uint8Array([0, 0, 0, 1, 0x41, 3]))
+  signer.record(h2, ct2)
+  const commit2 = signer.flush()
+  signer.record(h3, ct3)
+  const commit3 = signer.flush()
+  verifier.observeFrame(h2, ct2, alicePeer)
+  verifier.observeFrame(h3, ct3, alicePeer)
+  // Deliver commit3 before commit2 (out-of-order unreliable datagrams).
+  const v3 = verifier.verifyCommit(commit3)
+  assert.deepEqual(v3, { ok: true, verified: 1, forged: 0 })
+  const v2 = verifier.verifyCommit(commit2)
+  assert.deepEqual(v2, { ok: true, verified: 1, forged: 0 })
+
+  // Uncommitted frame injected strictly inside a signed batch span is flagged with exact ingress peer.
+  const h10 = { ...header, seq: 10, timestampUs: 100000 }
+  const h11Fake = { ...header, seq: 11, timestampUs: 110000 }
+  const h12 = { ...header, seq: 12, timestampUs: 120000 }
+  const ct10 = sealCallV4Frame(ring.localMediaKey(), h10, new Uint8Array([0, 0, 0, 1, 0x41, 10]))
+  const ct11Fake = sealCallV4Frame(ring.localMediaKey(), h11Fake, new Uint8Array([0, 0, 0, 1, 0x41, 99]))
+  const ct12 = sealCallV4Frame(ring.localMediaKey(), h12, new Uint8Array([0, 0, 0, 1, 0x41, 12]))
+  signer.record(h10, ct10)
+  signer.record(h12, ct12)
+  verifier.observeFrame(h10, ct10, alicePeer)
+  verifier.observeFrame(h11Fake, ct11Fake, bobPeer)
+  verifier.observeFrame(h12, ct12, alicePeer)
+  const forgedRes = verifier.verifyCommit(signer.flush())
+  assert.equal(forgedRes.ok, false)
+  assert.equal(forgedRes.verified, 2)
+  assert.equal(forgedRes.forged, 1)
+  assert.deepEqual(forgedRes.forgedPeers, [bobPeer])
 })
 
 test('IC04 blind forwarder, HRW topology, viewport subscriptions, adaptation, and quality', async () => {
