@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.36
+
+- Release `@iris/calls` 0.1.1:
+  - Restore exact sub-quantum `capturedAt`/`playoutAt` timing, 20 ms playout threshold, 3-frame stall bound, and multi-quantum playout scheduling in `callAudioWorklet` (matching `iris-chat` and `iris-meet` audio worklet tests).
+
 ## runtime-v0.2.35
 
 - Release `@iris/calls` 0.1.0:

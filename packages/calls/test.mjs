@@ -215,6 +215,30 @@ test('IC04 blind forwarder, HRW topology, viewport subscriptions, adaptation, an
   assert.equal(LAYER_PROFILES.low.maxWidth, 480)
   assert.equal(layerVideoGeometry('high', { width: 1280, height: 720 }, 1_200_000).width, 1280)
   assert.ok(callAudioWorklet.includes("registerProcessor('iris-call-audio'") && callAudioWorklet.includes('event.data.stop'))
+  // Exercise worklet timing across non-128 quantum sizes.
+  let Proc
+  globalThis.currentTime = 0
+  globalThis.sampleRate = 48000
+  new Function('AudioWorkletProcessor', 'registerProcessor', callAudioWorklet)(
+    class {
+      port = { onmessage: null, postMessage: m => this._msgs.push(m) }
+      _msgs = []
+    },
+    (_name, cls) => { Proc = cls },
+  )
+  const proc = new Proc()
+  proc.port.onmessage({ data: { active: true } })
+  for (const len of [128, 2048, 704]) {
+    const out = new Float32Array(len)
+    proc.process([[new Float32Array(len)]], [[out]])
+    globalThis.currentTime += len / 48000
+    proc.port.onmessage({ data: { played: true, captured: true } })
+  }
+  const playouts = proc._msgs.filter(m => m.playout !== undefined)
+  assert.equal(playouts.length, 3)
+  assert.ok(Math.abs(playouts[0].playout - 0.02) < 1e-6)
+  delete globalThis.currentTime
+  delete globalThis.sampleRate
 })
 
 test('CallOpus encodes, decodes, and detects DTX stubs using pinned libopus WASM', async () => {

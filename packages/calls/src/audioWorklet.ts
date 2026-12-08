@@ -1,6 +1,6 @@
-/** AudioWorkletProcessor: fixed 960-sample (20 ms @ 48 kHz) capture and playout queue with clean stop. */
+/** Fixed-size PCM capture and bounded playback run on the audio rendering thread. */
 export const callAudioWorklet = `
-class IrisCallAudioProcessor extends AudioWorkletProcessor {
+class CallAudio extends AudioWorkletProcessor {
   constructor() {
     super(); this.capture = new Float32Array(960); this.captureIndex = 0;
     this.captured = []; this.capturePending = false; this.rendered = 0;
@@ -38,33 +38,30 @@ class IrisCallAudioProcessor extends AudioWorkletProcessor {
     if (input && this.active) for (let i = 0; i < input.length; i++) {
       this.capture[this.captureIndex++] = input[i];
       if (this.captureIndex === 960) {
-        this.captured.push({ pcm: this.capture.slice(), capturedAt: currentTime });
-        if (this.captured.length > 4) this.captured.shift();
-        this.captureIndex = 0; this.sendCapture();
+        this.captured.push({ pcm: this.capture, capturedAt: currentTime + (i + 1 - 960) / sampleRate });
+        // Keep one transfer in flight and at most three recent complete frames.
+        if (this.captured.length > 3) this.captured.shift();
+        this.capture = new Float32Array(960); this.captureIndex = 0; this.sendCapture();
       }
     }
     const output = outputs[0]?.[0];
     if (output) {
-      output.fill(0);
-      if (!this.started && this.queued >= 1920) this.started = true;
-      if (this.started) {
-        let written = 0;
-        while (written < output.length && this.queue.length) {
-          const head = this.queue[0], count = Math.min(output.length - written, head.length - this.offset);
-          output.set(head.subarray(this.offset, this.offset + count), written);
-          written += count; this.offset += count; this.queued -= count;
-          if (this.offset === head.length) { this.queue.shift(); this.offset = 0; }
+      if (!this.started && this.queued >= 960) this.started = true;
+      for (let i = 0; i < output.length; i++) {
+        if (this.started && this.queue.length) {
+          output[i] = this.queue[0][this.offset++]; this.queued--;
+          if (this.offset === this.queue[0].length) { this.queue.shift(); this.offset = 0; }
+        } else { output[i] = 0; this.started = false; }
+        if (++this.rendered === 960) {
+          this.rendered = 0;
+          // Coalesce requests if the main thread stalls; old device deadlines
+          // must not accumulate into a burst of obsolete decoding work.
+          this.playoutAt = currentTime + (i + 1) / sampleRate; this.requestPlayout();
         }
-        if (this.queued === 0) this.started = false;
-      }
-      this.rendered += output.length;
-      if (this.rendered >= 960) {
-        this.rendered -= 960;
-        if (this.queued <= 2880) { this.playoutAt = currentTime; this.requestPlayout(); }
       }
     }
     return true;
   }
 }
-registerProcessor('iris-call-audio', IrisCallAudioProcessor);
+registerProcessor('iris-call-audio', CallAudio);
 `
