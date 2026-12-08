@@ -4,7 +4,7 @@ let compiled: Promise<WebAssembly.Module> | undefined
 
 async function loadCompiledOpus(): Promise<WebAssembly.Module> {
   const wasmUrl = new URL('./opus/opus.wasm', import.meta.url)
-  if (typeof window === 'undefined') {
+  if (wasmUrl.protocol === 'file:' || typeof window === 'undefined') {
     const fsPromises = 'node:fs/promises'
     const { readFile } = await import(/* @vite-ignore */ fsPromises)
     return WebAssembly.compile(await readFile(wasmUrl))

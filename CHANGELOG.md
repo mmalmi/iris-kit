@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.37
+
+- Release `@iris/calls` 0.1.2:
+  - Load `file:` WASM URLs via `node:fs/promises` in `CallOpus` even when `window` is defined (fixes jsdom/happy-dom test environments while keeping streaming `fetch()` in browsers).
+
 ## runtime-v0.2.36
 
 - Release `@iris/calls` 0.1.1:
