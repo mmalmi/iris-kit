@@ -46,8 +46,8 @@ importers:
         version: 2.23.5(typescript@5.9.3)
     devDependencies:
       nostr-social-graph:
-        specifier: https://github.com/mmalmi/nostr-social-graph/releases/download/v4.2.9/nostr-social-graph-4.2.9.tgz
-        version: https://github.com/mmalmi/nostr-social-graph/releases/download/v4.2.9/nostr-social-graph-4.2.9.tgz(nostr-wasm@0.1.0)(typescript@5.9.3)
+        specifier: https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz
+        version: https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz(nostr-wasm@0.1.0)(typescript@5.9.3)
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -646,9 +646,9 @@ packages:
     peerDependencies:
       nostr-tools: '>=2.23.3 <3'
 
-  nostr-social-graph@https://github.com/mmalmi/nostr-social-graph/releases/download/v4.2.9/nostr-social-graph-4.2.9.tgz:
-    resolution: {integrity: sha512-G5g78+/8jVgDNnL/Bf5mnvPELP0O7buHdRlw4Y4hEsMoMebcudju9vNINmBb8jUYiVMHIT668t5aXXPMfLj/Vw==, tarball: https://github.com/mmalmi/nostr-social-graph/releases/download/v4.2.9/nostr-social-graph-4.2.9.tgz}
-    version: 4.2.9
+  nostr-social-graph@https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz:
+    resolution: {integrity: sha512-mWFoEL2oToiWPIrm708y/sxlVlJweWPo2f8HRQ2GWa6lsjQTtPvWRc3rkGq8J/hpJbZdBZhqCDXcLTKwtfVtwA==, tarball: https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz}
+    version: 4.3.1
 
   nostr-tools@2.23.5:
     resolution: {integrity: sha512-Fa7ZlUdjfUW1P4E7H3yBexhOHYi18XNyvd2n7eNHkYR085xADX6Y8V8Vm7nT/XQajaFOBrptXmVIGkJ2E4vfVw==}
@@ -1222,7 +1222,7 @@ snapshots:
       nostr-pubsub-reconcile: https://github.com/mmalmi/nostr-pubsub/releases/download/nostr-pubsub-reconcile-ts-v0.1.3/nostr-pubsub-reconcile-0.1.3.tgz
       nostr-tools: 2.23.5(typescript@5.9.3)
 
-  nostr-social-graph@https://github.com/mmalmi/nostr-social-graph/releases/download/v4.2.9/nostr-social-graph-4.2.9.tgz(nostr-wasm@0.1.0)(typescript@5.9.3):
+  nostr-social-graph@https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz(nostr-wasm@0.1.0)(typescript@5.9.3):
     dependencies:
       '@msgpack/msgpack': 3.1.3
       '@noble/hashes': 2.4.0
