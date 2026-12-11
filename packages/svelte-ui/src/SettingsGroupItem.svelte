@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { sanitizeSafeHref } from './safeHref';
 
   interface Props {
     href?: string;
@@ -29,16 +30,7 @@
     children,
   }: Props = $props();
 
-  let href = $derived.by(() => {
-    if (disabled) return '';
-    const trimmed = rawHref.trim();
-    if (!trimmed) return '';
-    const lower = trimmed.toLowerCase();
-    if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:')) {
-      return '';
-    }
-    return trimmed;
-  });
+  let href = $derived(disabled ? '' : sanitizeSafeHref(rawHref));
 
   let rowClass = $derived([
     'iris-settings-group-item',

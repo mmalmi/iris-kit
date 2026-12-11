@@ -73,6 +73,7 @@ export {
   type ParsedHashtreeIndexRef,
 } from './hashtreeIndexSettings';
 export { default as UserRow } from './UserRow.svelte';
+export { sanitizeSafeHref } from './safeHref';
 export {
   clearCopyReset,
   copyToClipboard,

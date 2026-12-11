@@ -1,5 +1,6 @@
 <script lang="ts">
   import Avatar from './Avatar.svelte';
+  import { sanitizeSafeHref } from './safeHref';
   import type { AvatarGroupItem } from './avatarGroup';
 
   interface Props {
@@ -37,9 +38,10 @@
       class="iris-avatar-group-item"
       style={`position:relative;display:flex;flex:0 0 auto;margin-left:${index === 0 ? 0 : -normalizedOverlap}px;z-index:${visibleItems.length - index};`}
     >
-      {#if item.href}
+      {@const safeHref = sanitizeSafeHref(item.href)}
+      {#if safeHref}
         <a
-          href={item.href}
+          href={safeHref}
           aria-label={item.label ?? undefined}
           title={item.label ?? undefined}
           style="display:block;border-radius:999px;"

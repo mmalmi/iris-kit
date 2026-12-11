@@ -110,6 +110,10 @@
       "types": "./src/profile.ts",
       "default": "./src/profile.ts"
     },
+    "./safeHref": {
+      "types": "./src/safeHref.ts",
+      "default": "./src/safeHref.ts"
+    },
     "./ContactMemoryPanel.svelte": {
       "svelte": "./src/ContactMemoryPanel.svelte",
       "default": "./src/ContactMemoryPanel.svelte"

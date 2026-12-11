@@ -2,6 +2,7 @@
   import Avatar from './Avatar.svelte';
   import Name from './Name.svelte';
   import SocialDistanceBadge from './SocialDistanceBadge.svelte';
+  import { sanitizeSafeHref } from './safeHref';
   import type { IrisProfile } from './profile';
 
   interface Props {
@@ -58,17 +59,7 @@
     class: className = '',
   }: Props = $props();
 
-  function sanitizeHref(value: string): string {
-    const trimmed = value.trim();
-    if (!trimmed) return '';
-    const lower = trimmed.toLowerCase();
-    if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:')) {
-      return '';
-    }
-    return trimmed;
-  }
-
-  let safeHref = $derived(sanitizeHref(href));
+  let safeHref = $derived(sanitizeSafeHref(href));
   let safeRel = $derived(rel ?? (target === '_blank' ? 'noopener noreferrer' : undefined));
 
   function handleInteraction(event: MouseEvent | KeyboardEvent): void {

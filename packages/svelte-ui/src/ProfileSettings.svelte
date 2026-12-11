@@ -9,6 +9,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import SettingsGroup from './SettingsGroup.svelte';
+  import { sanitizeSafeHref } from './safeHref';
 
   type Action = (profileId: string) => void | Promise<void>;
 
@@ -33,6 +34,8 @@
   }: Props = $props();
 
   const activeProfile = $derived(profiles.find(profile => profile.id === activeProfileId));
+  const safeSignInHref = $derived(sanitizeSafeHref(signInHref));
+  const safeManageProfilesHref = $derived(sanitizeSafeHref(manageProfilesHref));
   let pending = $state(false);
   let feedback = $state<{ profileId: string | null; message: string; error: boolean } | null>(null);
 
@@ -107,15 +110,15 @@
             () => onSignOut?.(activeProfile.id), 'Could not sign out.',
           )}>Sign out</button>
         {/if}
-      {:else if signInHref}
-        <a href={signInHref}>Sign in</a>
+      {:else if safeSignInHref}
+        <a href={safeSignInHref}>Sign in</a>
       {:else if onSignIn}
         <button type="button" disabled={pending} onclick={() => run(
           () => onSignIn?.(), 'Could not open sign-in.',
         )}>Sign in</button>
       {/if}
-      {#if manageProfilesHref}
-        <a href={manageProfilesHref}>Manage profiles</a>
+      {#if safeManageProfilesHref}
+        <a href={safeManageProfilesHref}>Manage profiles</a>
       {/if}
     </div>
     {#if feedback && feedback.profileId === activeProfileId}
