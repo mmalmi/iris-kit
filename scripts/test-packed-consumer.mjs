@@ -80,11 +80,22 @@ writeFileSync(
     readRawProfileFields,
 } from "@iris/profile-events";
 import {
+    buildPollEventDraft,
+    createReportDraft,
     encodeNpub,
     findNostrReferenceMatches,
+    getLongformMetadata,
+    parseBolt11Millisats,
     parseNostrProfileInput,
+    parsePollEvent,
+    tallyPollResponses,
     tokenizeNostrContent,
 } from "@iris/nostr-content";
+import {
+    convertSats,
+    createExchangeRateClient,
+    formatZapAmount,
+} from "@iris/svelte-ui/exchangeRates";
 import {
     createSharedLoginAppHelper,
     normalizeSharedLoginRemoteSignerSession,
@@ -213,6 +224,19 @@ const tokens = tokenizeNostrContent("hi @" + sampleNpub);
 if (tokens.length !== 2 || tokens[1]?.type !== "mention") {
     throw new Error("nostr-content tokenize mismatch");
 }
+const pollDraft = buildPollEventDraft({ question: "Tea or coffee?", options: ["Tea", "Coffee"], createdAt: 1_700_000_000 });
+const parsedPoll = parsePollEvent({ ...pollDraft, id: "1".repeat(64), pubkey: sampleHex });
+if (!parsedPoll || tallyPollResponses(parsedPoll, []).options.length !== 2) {
+    throw new Error("nostr-content polls TS mismatch");
+}
+if (createReportDraft({ id: "1".repeat(64), pubkey: sampleHex }, "spam", "", 1_700_000_000).kind !== 1984
+    || getLongformMetadata({ kind: 30023, tags: [["title", "Hello"]] })?.title !== "Hello"
+    || parseBolt11Millisats("invalid") !== null) {
+    throw new Error("nostr-content reports/longform/bolt11 TS mismatch");
+}
+if (typeof createExchangeRateClient !== "function" || convertSats(100, "SAT", null) !== 100 || formatZapAmount(21, "SAT", null) !== "21 SAT") {
+    throw new Error("svelte-ui exchangeRates TS mismatch");
+}
 if (typeof createDenyProxy !== "function" || typeof createIsolatedBrowserFixture !== "function"
     || proxyBypass("https://social.iris.to") !== "127.0.0.1,localhost,[::1],https://social.iris.to:443") {
     throw new Error("release-tools isolatedBrowser TS mismatch");
@@ -269,6 +293,11 @@ import { createHttpsStaticAssetsWorker } from "@iris/release-tools/staticAssetsW
 import { verifyDependencyLock } from "@iris/release-tools/verifyDependencyLock";
 import { encodeNpub, tokenizeNostrContent } from "@iris/nostr-content";
 import { isValidBlurhash } from "@iris/nostr-content/blurhash";
+import { buildPollEventDraft, parsePollEvent, tallyPollResponses } from "@iris/nostr-content/polls";
+import { createReportDraft } from "@iris/nostr-content/reports";
+import { getLongformMetadata } from "@iris/nostr-content/longform";
+import { parseBolt11Millisats } from "@iris/nostr-content/bolt11";
+import { convertSats, createExchangeRateClient, formatZapAmount } from "@iris/svelte-ui/exchangeRates";
 import { CallOpus } from "@iris/calls/opus";
 
 const values = new Map();
@@ -302,6 +331,20 @@ if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false || typ
 const runtimeNpub = encodeNpub("b".repeat(64));
 if (tokenizeNostrContent("@" + runtimeNpub)[0]?.type !== "mention" || !isValidBlurhash("LEHV6nWB2yk8pyo0adR*.7kCMdnj")) {
     throw new Error("nostr-content runtime mismatch");
+}
+const runtimePoll = parsePollEvent({
+    ...buildPollEventDraft({ question: "Q?", options: ["A", "B"], createdAt: 1_700_000_000 }),
+    id: "2".repeat(64),
+    pubkey: "b".repeat(64),
+});
+if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
+    || createReportDraft({ id: "2".repeat(64), pubkey: "b".repeat(64) }, "spam", "", 1_700_000_000).kind !== 1984
+    || getLongformMetadata({ kind: 30023, tags: [["title", "Doc"]] })?.title !== "Doc"
+    || parseBolt11Millisats("invalid") !== null
+    || typeof createExchangeRateClient !== "function"
+    || convertSats(21, "SAT", null) !== 21
+    || formatZapAmount(21, "SAT", null) !== "21 SAT") {
+    throw new Error("nostr-content/svelte-ui new modules runtime mismatch");
 }
 const packedOpus = await CallOpus.open();
 try {

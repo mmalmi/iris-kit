@@ -1,6 +1,6 @@
 {
   "name": "@iris/svelte-ui",
-  "version": "0.1.12",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -141,6 +141,18 @@
     "./hashtreeIndexSettings": {
       "types": "./src/hashtreeIndexSettings.ts",
       "default": "./dist/hashtreeIndexSettings.js"
+    },
+    "./PollCard.svelte": {
+      "svelte": "./src/PollCard.svelte",
+      "default": "./src/PollCard.svelte"
+    },
+    "./PollComposerFields.svelte": {
+      "svelte": "./src/PollComposerFields.svelte",
+      "default": "./src/PollComposerFields.svelte"
+    },
+    "./exchangeRates": {
+      "types": "./src/exchangeRates.ts",
+      "default": "./dist/exchangeRates.js"
     }
   },
   "files": [

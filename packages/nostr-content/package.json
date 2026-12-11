@@ -1,10 +1,10 @@
 {
   "name": "@iris/nostr-content",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
-  "description": "Zero-dependency Nostr mention, NIP-19/NIP-21/NIP-27 reference, embed, imeta, custom emoji, and BlurHash helpers.",
+  "description": "Zero-dependency Nostr mention, NIP-19/NIP-21/NIP-27 reference, embed, imeta, custom emoji, BlurHash, NIP-88 poll, NIP-56 report, NIP-23 longform, and BOLT-11 helpers.",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -33,6 +33,22 @@
     "./parser": {
       "types": "./dist/parser.d.ts",
       "default": "./dist/parser.js"
+    },
+    "./polls": {
+      "types": "./dist/polls.d.ts",
+      "default": "./dist/polls.js"
+    },
+    "./reports": {
+      "types": "./dist/reports.d.ts",
+      "default": "./dist/reports.js"
+    },
+    "./longform": {
+      "types": "./dist/longform.d.ts",
+      "default": "./dist/longform.js"
+    },
+    "./bolt11": {
+      "types": "./dist/bolt11.d.ts",
+      "default": "./dist/bolt11.js"
     }
   },
   "files": ["dist"],

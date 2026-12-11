@@ -20,6 +20,34 @@ export { default as SocialDistanceBadge } from './SocialDistanceBadge.svelte';
 export { default as SettingsGroup } from './SettingsGroup.svelte';
 export { default as SettingsGroupItem } from './SettingsGroupItem.svelte';
 export { default as HashtreeIndexSettings } from './HashtreeIndexSettings.svelte';
+export { default as PollCard } from './PollCard.svelte';
+export { default as PollComposerFields } from './PollComposerFields.svelte';
+export {
+  COINBASE_BTC_RATES_URL,
+  CURRENCY_LABELS,
+  DEFAULT_EXCHANGE_RATE_CACHE_KEY,
+  EXCHANGE_RATE_CURRENCIES,
+  EXCHANGE_RATE_FETCH_TIMEOUT_MS,
+  EXCHANGE_RATE_FRESH_TTL_MS,
+  FIAT_CURRENCIES,
+  KRAKEN_BTC_TICKERS_URL,
+  convertFiatToSats,
+  convertSats,
+  createExchangeRateClient,
+  formatSatsAmount,
+  formatZapAmount,
+  isFiatCurrency,
+  isValidCurrency,
+  type ExchangeRateClient,
+  type ExchangeRateClientOptions,
+  type ExchangeRateCurrency,
+  type ExchangeRateSnapshot,
+  type ExchangeRateSource,
+  type ExchangeRateStorage,
+  type ExchangeRateTable,
+  type FiatExchangeRateCurrency,
+  type NetworkExchangeRateSource,
+} from './exchangeRates';
 export {
   areHashtreeIndexersDefault,
   areHashtreeIndexRefsDefault,

@@ -1,5 +1,14 @@
 # Changelog
 
+## runtime-v0.2.39
+
+- Release `@iris/nostr-content` 0.2.0:
+  - Add zero-dependency NIP-88 polls module (`@iris/nostr-content/polls`) for parsing `kind: 1068` poll events and `kind: 1018` vote responses, deduplicating/tallying votes with `endsAt` cutoffs and pluggable social-graph/non-overmuted voter admission predicates (`isAllowedVoter`), and building poll/response drafts.
+  - Add shared NIP-56 report draft helpers (`@iris/nostr-content/reports`), NIP-23 longform metadata helpers (`@iris/nostr-content/longform`), and BOLT-11 invoice amount/payment-hash parsing (`@iris/nostr-content/bolt11`).
+- Release `@iris/svelte-ui` 0.2.0:
+  - Add shared Svelte 5 `PollCard.svelte` and `PollComposerFields.svelte` components for interactive NIP-88 voting, result bars, and poll creation.
+  - Add shared BTC/fiat exchange rate client and zap amount formatter (`@iris/svelte-ui/exchangeRates`).
+
 ## runtime-v0.2.38
 
 - Release `@iris/calls` 0.1.3:

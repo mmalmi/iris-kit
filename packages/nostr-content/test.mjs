@@ -4,9 +4,12 @@ import * as nip19 from 'nostr-tools/nip19';
 import {
   buildContentReferenceTags,
   buildHashtreeAttachmentUrl,
+  buildPollEventDraft,
+  buildPollResponseEventDraft,
   countNostrProfileMentions,
   createNoteEmbedFromImeta,
   createNoteEmbedFromUrl,
+  createReportDraft,
   decodeBlurhash,
   decodeNip19Public,
   detectYouTubeEmbedUrl,
@@ -18,15 +21,31 @@ import {
   extractReactionDisplay,
   findNostrReferenceMatches,
   formatLinkLabel,
+  formatPollTimeRemaining,
+  getLongformMetadata,
+  isLongformEvent,
+  isPollClosed,
+  isPollEvent,
+  isPollResponseEvent,
   isValidBlurhash,
+  LONGFORM_KIND,
+  parseBolt11Millisats,
+  parseBolt11PaymentHash,
   parseHashAddressedMediaUrl,
   parseHashtreeAttachment,
   parseImetaDim,
   parseNostrEntityInput,
   parseNostrProfileInput,
+  parsePollEvent,
+  parsePollResponseEvent,
+  POLL_KIND,
+  POLL_RESPONSE_KIND,
+  REPORT_EVENT_KIND,
+  REPORT_REASONS,
   shortenNostrBech32,
   stripNostrReferencePrefix,
   stripNostrReferences,
+  tallyPollResponses,
   tokenizeNostrContent,
   trimUrlTrailingPunctuation,
   usedCustomEmojiTags,
@@ -382,4 +401,193 @@ test('precompiled regex scanners produce identical results across repeated calls
     url: 'https://example.com/a(b(c))',
     trailing: ').',
   });
+});
+
+test('NIP-88 polls: parses 1068/1018 events, enforces single/multi rules, endsAt cutoff, deduplication, and social-graph voter filtering', () => {
+  const CAROL_HEX = 'c'.repeat(64);
+  const DAVE_HEX = 'd'.repeat(64);
+  const pollEvent = {
+    id: EVENT_HEX,
+    pubkey: ALICE_HEX,
+    created_at: 1_700_000_000,
+    kind: POLL_KIND,
+    content: 'Pineapple on pizza?',
+    tags: [
+      ['option', 'opt_yes', 'Yay'],
+      ['option', 'opt_no', 'Nay'],
+      ['option', 'opt_yes', 'Duplicate ignored'],
+      ['relay', 'wss://nos.lol/'],
+      ['relay', 'https://invalid.example.com'],
+      ['polltype', 'singlechoice'],
+      ['endsAt', '1700010000'],
+    ],
+  };
+  assert.equal(isPollEvent(pollEvent), true);
+  const parsed = parsePollEvent(pollEvent);
+  assert.ok(parsed);
+  assert.equal(parsed.question, 'Pineapple on pizza?');
+  assert.deepEqual(parsed.options, [
+    { id: 'opt_yes', label: 'Yay' },
+    { id: 'opt_no', label: 'Nay' },
+  ]);
+  assert.equal(parsed.pollType, 'singlechoice');
+  assert.equal(parsed.endsAt, 1_700_010_000);
+  assert.deepEqual(parsed.relays, ['wss://nos.lol']);
+  assert.equal(isPollClosed(parsed, 1_700_005_000), false);
+  assert.equal(isPollClosed(parsed, 1_700_010_000), true);
+  assert.equal(formatPollTimeRemaining(1_700_010_000, 1_700_006_400), '1h left');
+  assert.equal(formatPollTimeRemaining(1_700_010_000, 1_700_010_000), 'Ended');
+
+  const votes = [
+    // Bob votes Yay first, then changes vote to Nay (with an extra response tag ignored in singlechoice)
+    {
+      id: '2'.repeat(64),
+      pubkey: BOB_HEX,
+      created_at: 1_700_001_000,
+      kind: POLL_RESPONSE_KIND,
+      content: '',
+      tags: [['e', EVENT_HEX], ['response', 'opt_yes']],
+    },
+    {
+      id: '3'.repeat(64),
+      pubkey: BOB_HEX,
+      created_at: 1_700_002_000,
+      kind: POLL_RESPONSE_KIND,
+      content: '',
+      tags: [['e', EVENT_HEX], ['response', 'opt_no'], ['response', 'opt_yes']],
+    },
+    // Carol votes after endsAt -> ignored
+    {
+      id: '4'.repeat(64),
+      pubkey: CAROL_HEX,
+      created_at: 1_700_010_001,
+      kind: POLL_RESPONSE_KIND,
+      content: '',
+      tags: [['e', EVENT_HEX], ['response', 'opt_yes']],
+    },
+    // Dave is outside social graph / overmuted -> filtered out
+    {
+      id: '5'.repeat(64),
+      pubkey: DAVE_HEX,
+      created_at: 1_700_003_000,
+      kind: POLL_RESPONSE_KIND,
+      content: '',
+      tags: [['e', EVENT_HEX], ['response', 'opt_yes']],
+    },
+    // Alice (viewer) votes Yay
+    {
+      id: '6'.repeat(64),
+      pubkey: ALICE_HEX,
+      created_at: 1_700_004_000,
+      kind: POLL_RESPONSE_KIND,
+      content: '',
+      tags: [['e', EVENT_HEX], ['response', 'opt_yes']],
+    },
+  ];
+  assert.equal(isPollResponseEvent(votes[0]), true);
+  assert.equal(parsePollResponseEvent(votes[0])?.pollId, EVENT_HEX);
+
+  const allowed = new Set([ALICE_HEX, BOB_HEX, CAROL_HEX]);
+  const tally = tallyPollResponses(parsed, votes, {
+    nowSec: 1_700_005_000,
+    viewerPubkey: ALICE_HEX,
+    isAllowedVoter: (pubkey) => allowed.has(pubkey),
+  });
+  assert.equal(tally.totalVoters, 2);
+  assert.equal(tally.totalVotes, 2);
+  assert.equal(tally.filteredOutCount, 1);
+  assert.equal(tally.closed, false);
+  assert.equal(tally.viewerVoted, true);
+  assert.deepEqual(tally.viewerOptionIds, ['opt_yes']);
+  assert.equal(tally.options[0].count, 1);
+  assert.equal(tally.options[0].percentage, 50);
+  assert.equal(tally.options[0].selectedByViewer, true);
+  assert.equal(tally.options[1].count, 1);
+  assert.equal(tally.options[1].percentage, 50);
+
+  // Multiplechoice allows multiple unique valid response tags
+  const multiPoll = parsePollEvent({
+    ...pollEvent,
+    tags: [
+      ['option', 'a', 'A'],
+      ['option', 'b', 'B'],
+      ['option', 'c', 'C'],
+      ['polltype', 'multiplechoice'],
+    ],
+  });
+  assert.ok(multiPoll);
+  const multiTally = tallyPollResponses(multiPoll, [
+    {
+      id: '7'.repeat(64),
+      pubkey: BOB_HEX,
+      created_at: 1_700_001_000,
+      kind: POLL_RESPONSE_KIND,
+      content: '',
+      tags: [['e', EVENT_HEX], ['response', 'a'], ['response', 'b'], ['response', 'a'], ['response', 'missing']],
+    },
+  ]);
+  assert.equal(multiTally.totalVoters, 1);
+  assert.equal(multiTally.totalVotes, 2);
+  assert.deepEqual(multiTally.winningOptionIds, ['a', 'b']);
+
+  // Builders
+  const pollDraft = buildPollEventDraft({
+    question: 'Best transport?',
+    options: ['WebRTC', 'WebSocket'],
+    pollType: 'multiplechoice',
+    endsAt: 1_700_086_400,
+    relays: ['wss://relay.damus.io/'],
+    createdAt: 1_700_000_000,
+    extraTags: [['t', 'nostr']],
+  });
+  assert.equal(pollDraft.kind, POLL_KIND);
+  assert.equal(pollDraft.content, 'Best transport?');
+  const reparsed = parsePollEvent({ ...pollDraft, id: EVENT_HEX, pubkey: ALICE_HEX });
+  assert.ok(reparsed);
+  assert.equal(reparsed.options.length, 2);
+  assert.equal(reparsed.pollType, 'multiplechoice');
+  assert.deepEqual(reparsed.relays, ['wss://relay.damus.io']);
+
+  const voteDraft = buildPollResponseEventDraft(reparsed, [reparsed.options[0].id, reparsed.options[1].id], {
+    nowSec: 1_700_001_000,
+    createdAt: 1_700_001_000,
+  });
+  assert.equal(voteDraft.kind, POLL_RESPONSE_KIND);
+  assert.equal(voteDraft.content, '');
+  assert.deepEqual(voteDraft.tags, [
+    ['e', EVENT_HEX],
+    ['response', reparsed.options[0].id],
+    ['response', reparsed.options[1].id],
+  ]);
+
+  assert.throws(() => buildPollResponseEventDraft(parsed, ['opt_yes', 'opt_no'], { nowSec: 1_700_001_000 }));
+  assert.throws(() => buildPollResponseEventDraft(parsed, ['opt_yes'], { nowSec: 1_700_010_000 }));
+});
+
+test('NIP-56 reports, NIP-23 longform metadata, and BOLT-11 helpers', () => {
+  assert.equal(REPORT_REASONS.length, 7);
+  const report = createReportDraft({ id: EVENT_HEX, pubkey: ALICE_HEX }, 'spam', '  bot spam  ', 1_700_000_000);
+  assert.deepEqual(report, {
+    kind: REPORT_EVENT_KIND,
+    created_at: 1_700_000_000,
+    content: 'bot spam',
+    tags: [['e', EVENT_HEX, 'spam'], ['p', ALICE_HEX]],
+  });
+  assert.throws(() => createReportDraft({ id: 'bad', pubkey: ALICE_HEX }, 'spam'));
+
+  const article = {
+    kind: LONGFORM_KIND,
+    tags: [['title', 'Hello Nostr'], ['summary', 'Summary text'], ['image', 'https://example.com/a.jpg'], ['published_at', '1700000000']],
+  };
+  assert.equal(isLongformEvent(article), true);
+  assert.deepEqual(getLongformMetadata(article), {
+    title: 'Hello Nostr',
+    summary: 'Summary text',
+    image: 'https://example.com/a.jpg',
+    publishedAt: 1_700_000_000,
+  });
+  assert.equal(getLongformMetadata({ kind: 1, tags: [] }), null);
+
+  assert.equal(parseBolt11Millisats('not-an-invoice'), null);
+  assert.equal(parseBolt11PaymentHash('not-an-invoice'), null);
 });
