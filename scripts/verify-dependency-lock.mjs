@@ -17,17 +17,17 @@ const dependencies = [
     packageName: "@hashtree/nostr",
     consumer: "@iris/hashtree-app",
     consumerManifest: "packages/hashtree-app/package.json",
-    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.74/hashtree-nostr-0.2.16.tgz",
+    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.76/hashtree-nostr-0.2.17.tgz",
     integrity:
-      "sha512-onWv4/IiNne+B/juFP569PiCiS4lMnAjVhf2D+VU8g94mAp1TmS9PABQ+o/eDLvtfkcddjwWQy94YBuzTr4pTw==",
+      "sha512-z9I0aYmgCa5LKqqJMnvNkY+U3Lpf3qh5dnvXbO42FdrgGKePNM7PUnc2Y4o4rcy/EiXIiG1hH/IYxIqVec6CpA==",
   },
   {
     packageName: "@hashtree/worker",
     consumer: "@iris/hashtree-app",
     consumerManifest: "packages/hashtree-app/package.json",
-    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.74/hashtree-worker-0.4.43.tgz",
+    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.76/hashtree-worker-0.4.45.tgz",
     integrity:
-      "sha512-dmCfY2mC+9njNwiCiOzw5g4QsXC6CIwe33N4dKk6c8ML6he3meTKCIUwvnwpI6D8FYPY5uG1ojlRfe0RhAw4Yw==",
+      "sha512-Luq8cfBq2PGxMSfCRIIl84u0wmnxd+lB0igLCYCPGNMa86pcpg/ZTllcPnMd2PzgQ7esg7luswiGqJo05mkPbA==",
   },
   {
     packageName: "@fips/core",
