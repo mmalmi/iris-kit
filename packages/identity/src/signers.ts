@@ -256,7 +256,8 @@ export function parseAccountKeyInput(
     }
     if (decoded.type === 'nprofile' && decoded.data && typeof decoded.data === 'object') {
       if (!allowPublicKey) return null;
-      const pubkey = normalizeHexPubkey((decoded.data as { pubkey?: unknown }).pubkey);
+      const rawPubkey = (decoded.data as { pubkey?: unknown }).pubkey;
+      const pubkey = typeof rawPubkey === 'string' ? normalizeHexPubkey(rawPubkey) : null;
       if (!pubkey) return null;
       return {
         kind: 'public',
