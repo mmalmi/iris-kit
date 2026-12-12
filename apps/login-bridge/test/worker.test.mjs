@@ -40,8 +40,11 @@ test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross
   assert.ok(csp?.includes("connect-src wss:"));
   assert.ok(csp?.includes("script-src 'self'"));
   const ancestorsMatch = csp?.match(/frame-ancestors ([^;]+)/);
+  const ancestors = ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean);
+  assert.ok(ancestors?.includes('https://worlds.iris.to'));
+  assert.ok(!ancestors?.some((origin) => origin.includes('*') || origin.includes('pages.dev')));
   assert.deepEqual(
-    ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean),
+    ancestors,
     [...DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS],
   );
   assert.equal(response.headers.get('x-frame-options'), null);

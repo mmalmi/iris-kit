@@ -32,6 +32,7 @@ export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
   'https://groups.iris.to',
   'https://iris.to',
   'https://drive.iris.to',
+  'https://worlds.iris.to',
 ] as const;
 
 export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';

@@ -17,6 +17,7 @@ const DEFAULT_ALLOWED_FRAME_ANCESTORS = [
   'https://groups.iris.to',
   'https://iris.to',
   'https://drive.iris.to',
+  'https://worlds.iris.to',
 ];
 
 function forwardedScheme(request) {
