@@ -3,6 +3,8 @@
     id: string;
     publicKey: string;
     name?: string;
+    badge?: string;
+    removable?: boolean;
   }
 </script>
 
@@ -72,16 +74,18 @@
                 <strong>{#if profileName}{@render profileName(profile)}{:else}{name}{/if}</strong>
                 <span class="profile-id muted" title={profile.publicKey}>{profile.publicKey}</span>
               </div>
-              <span class="profile-state muted">{active ? 'Signed in' : 'Saved'}</span>
+              <span class="profile-state muted">
+                {#if profile.badge}{profile.badge} · {/if}{active ? 'Signed in' : 'Saved'}
+              </span>
             </div>
-            {#if !active && (onSwitchProfile || onRemoveProfile)}
+            {#if !active && (onSwitchProfile || (onRemoveProfile && profile.removable !== false))}
               <div class="actions">
                 {#if onSwitchProfile}
                   <button type="button" disabled={pending} onclick={() => run(
                     () => onSwitchProfile?.(profile.id), 'Could not switch profiles.',
                   )}>Use profile</button>
                 {/if}
-                {#if onRemoveProfile}
+                {#if onRemoveProfile && profile.removable !== false}
                   <button type="button" disabled={pending} onclick={() => run(
                     () => onRemoveProfile?.(profile.id), 'Could not remove this profile.',
                   )}>Remove</button>

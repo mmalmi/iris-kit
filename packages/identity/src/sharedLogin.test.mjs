@@ -877,4 +877,16 @@ test('createSharedLoginAppHelper coordinates multi-account, per-app identity sel
   assert.equal(videoBootAfterRelogin.action, 'activate');
   assert.equal(videoBootAfterRelogin.account.pubkey, carol.pubkey);
   assert.equal(SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, 'sign_event,nip44_encrypt,nip44_decrypt');
+
+  // 6. Removing a shared account via bridge deletes it from the vault and clears local selection if active.
+  assert.equal(await socialApp.removeAccount(bob.pubkey), true);
+  assert.equal(state.identities.some((entry) => entry.pubkey === bob.pubkey), false);
+  const afterBobRemoval = await socialApp.getSession();
+  assert.equal(afterBobRemoval.accounts.some((entry) => entry.pubkey === bob.pubkey), false);
+
+  await socialApp.selectSharedAccount(carol.pubkey, { name: 'Carol' });
+  assert.equal(socialApp.readSelection()?.pubkey, carol.pubkey);
+  assert.equal(await socialApp.removeAccount(carol.pubkey), true);
+  assert.equal(socialApp.readSelection(), null);
+  assert.equal(state.identities.some((entry) => entry.pubkey === carol.pubkey), false);
 });

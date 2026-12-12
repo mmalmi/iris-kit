@@ -930,6 +930,7 @@ export type SharedLoginBridgeMethod =
   | 'importRemoteSigner'
   | 'registerExtensionAccount'
   | 'setActiveAccount'
+  | 'removeAccount'
   | 'signOut'
   | 'updateAccountMetadata'
   | 'getPublicKey'
@@ -1026,6 +1027,13 @@ export interface SharedLoginClient {
       timeoutMs?: number;
     },
   ): Promise<SharedLoginSession>;
+  removeAccount(
+    pubkey: string,
+    options?: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    },
+  ): Promise<{ removed: boolean; session: SharedLoginSession }>;
   signOut(options?: {
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -1679,6 +1687,25 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
       return session;
     },
 
+    async removeAccount(pubkey, optionsArg = {}): Promise<{ removed: boolean; session: SharedLoginSession }> {
+      const normalizedPubkey = normalizeSharedLoginPubkey(pubkey);
+      if (!normalizedPubkey) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Account pubkey must be 64-char hex.');
+      }
+      const result = await request(
+        'removeAccount',
+        { pubkey: normalizedPubkey, includeExtension: options.nip07 !== null },
+        optionsArg,
+      );
+      const session = parseSharedLoginSession(result.session);
+      if (!session) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Shared login returned an invalid session.');
+      }
+      accountMethods.delete(normalizedPubkey);
+      cacheAccountList(session.accounts);
+      return { removed: result.removed === true, session };
+    },
+
     async signOut(optionsArg = {}): Promise<SharedLoginSession> {
       const result = await request(
         'signOut',
@@ -2179,6 +2206,13 @@ export interface SharedLoginAppHelper {
     },
   ): Promise<void>;
   selectLocalAccount(pubkey: string): void;
+  removeAccount(
+    pubkey: string,
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    },
+  ): Promise<boolean>;
   signOut(options?: {
     localOnly?: boolean;
     timeoutMs?: number;
@@ -2573,6 +2607,34 @@ export function createSharedLoginAppHelper(options: SharedLoginAppHelperOptions 
       if (!normalized) return;
       userSelectionEpoch += 1;
       writeSharedLoginSelection({ kind: 'local', pubkey: normalized }, resolveStorage());
+    },
+
+    async removeAccount(pubkey, removeOptions = {}): Promise<boolean> {
+      const normalized = normalizeSharedLoginPubkey(pubkey);
+      if (!normalized || !isEnabled()) return false;
+      userSelectionEpoch += 1;
+      const storage = resolveStorage();
+      try {
+        const { removed } = await getClient().removeAccount(normalized, {
+          timeoutMs: removeOptions.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+          signal: removeOptions.signal,
+        });
+        if (removed) {
+          const current = readSharedLoginSelection(storage);
+          if (current?.kind === 'shared' && current.pubkey === normalized) {
+            writeSharedLoginSelection(null, storage);
+          }
+        }
+        return removed;
+      } catch (error) {
+        if (
+          isSharedLoginUnavailableError(error)
+          || (error instanceof SharedLoginError && error.code === 'INVALID_REQUEST')
+        ) {
+          return false;
+        }
+        throw error;
+      }
     },
 
     async signOut(signOutOptions = {}): Promise<void> {
@@ -3602,6 +3664,29 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
               id,
               ok: true,
               result: { session },
+            },
+            transfer: [],
+          };
+        }
+        case 'removeAccount': {
+          const params = request.params ?? {};
+          if (typeof params.pubkey !== 'string') {
+            throw new SharedLoginError('INVALID_REQUEST', 'Missing pubkey.');
+          }
+          const normalizedPubkey = normalizeSharedLoginPubkey(params.pubkey);
+          if (!normalizedPubkey) {
+            throw new SharedLoginError('INVALID_REQUEST', 'Invalid pubkey.');
+          }
+          const removed = await options.vault.removeIdentity(normalizedPubkey);
+          const session = await options.vault.getSession({
+            includeExtension: params.includeExtension === true,
+          });
+          return {
+            response: {
+              protocol: SHARED_LOGIN_PROTOCOL,
+              id,
+              ok: true,
+              result: { removed, session },
             },
             transfer: [],
           };

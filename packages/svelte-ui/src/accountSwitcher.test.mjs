@@ -13,10 +13,18 @@ test('AccountSwitcher is exported as a shared Svelte UI component', () => {
 });
 
 test('AccountSwitcher defaults to an add-profile label and allows custom labels', () => {
-  assert.match(switcherSource, /interface AccountSwitcherAccount/);
+  assert.match(switcherSource, /export interface AccountSwitcherAccount/);
   assert.match(switcherSource, /inputLabel = 'Add profile'/);
   assert.match(switcherSource, /showAddForm = true/);
-  assert.match(switcherSource, /\{#if showAddForm\}/);
+  assert.match(switcherSource, /\{#if showAddForm && !addFormCollapsible\}/);
+  assert.match(switcherSource, /\{#if showAddForm && addFormCollapsible\}/);
+  assert.match(switcherSource, /confirmRemove = false/);
+  assert.match(switcherSource, /accountAvatar = undefined/);
+  assert.match(switcherSource, /accountName = undefined/);
+  assert.match(switcherSource, /onCreateProfile = undefined/);
+  assert.match(switcherSource, /onExtensionLogin = undefined/);
+  assert.match(switcherSource, /onRemoteSignerLogin = undefined/);
+  assert.match(switcherSource, /sanitizeSafeHref\(account\.manageHref\)/);
   assert.match(switcherSource, /class="account-row"/);
   assert.match(switcherSource, /data-testid="account-item"/);
   assert.match(switcherSource, /imgProxy=\{false\}/);

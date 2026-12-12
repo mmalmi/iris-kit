@@ -152,6 +152,126 @@ export function decodeNsecSecretKey(nsec: string): Uint8Array {
   return decoded.data as Uint8Array;
 }
 
+export interface ParseAccountKeyInputOptions {
+  allowSecretKey?: boolean;
+  allowPublicKey?: boolean;
+  /** How to interpret a bare 64-char hex string. Defaults to 'public' when allowPublicKey is true, else 'secret'. */
+  hexMode?: 'public' | 'secret';
+}
+
+export type ParsedAccountKeyInput =
+  | {
+      kind: 'secret';
+      raw: string;
+      nsec: string;
+      secretKey: Uint8Array;
+      pubkey: string;
+      npub: string;
+    }
+  | {
+      kind: 'public';
+      raw: string;
+      pubkey: string;
+      npub: string;
+    };
+
+function decodeHexBytes32(hex: string): Uint8Array {
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+/**
+ * Parse a user-entered Nostr key for sign-in / profile switching.
+ * Supports `nsec1...` (secret key), `npub1...` / `nprofile1...` (read-only public key),
+ * optional `nostr:` prefixes, and 64-character hex keys.
+ */
+export function parseAccountKeyInput(
+  input: string,
+  options: ParseAccountKeyInputOptions = {},
+): ParsedAccountKeyInput | null {
+  const allowSecretKey = options.allowSecretKey !== false;
+  const allowPublicKey = options.allowPublicKey !== false;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const clean = trimmed.replace(/^nostr:/i, '');
+  const normalizedHex = normalizeHexPubkey(clean);
+  if (normalizedHex) {
+    const hexMode = options.hexMode ?? (allowPublicKey ? 'public' : 'secret');
+    if (hexMode === 'secret') {
+      if (!allowSecretKey) return null;
+      const secretKey = decodeHexBytes32(normalizedHex);
+      try {
+        const pubkey = getPublicKey(secretKey).toLowerCase();
+        return {
+          kind: 'secret',
+          raw: trimmed,
+          nsec: nip19.nsecEncode(secretKey),
+          secretKey,
+          pubkey,
+          npub: nip19.npubEncode(pubkey),
+        };
+      } catch {
+        secretKey.fill(0);
+        return null;
+      }
+    }
+    if (!allowPublicKey) return null;
+    return {
+      kind: 'public',
+      raw: trimmed,
+      pubkey: normalizedHex,
+      npub: nip19.npubEncode(normalizedHex),
+    };
+  }
+
+  try {
+    const decoded = nip19.decode(clean);
+    if (decoded.type === 'nsec') {
+      if (!allowSecretKey) return null;
+      const secretKey = new Uint8Array(decoded.data as Uint8Array);
+      const pubkey = getPublicKey(secretKey).toLowerCase();
+      return {
+        kind: 'secret',
+        raw: trimmed,
+        nsec: nip19.nsecEncode(secretKey),
+        secretKey,
+        pubkey,
+        npub: nip19.npubEncode(pubkey),
+      };
+    }
+    if (decoded.type === 'npub' && typeof decoded.data === 'string') {
+      if (!allowPublicKey) return null;
+      const pubkey = normalizeHexPubkey(decoded.data);
+      if (!pubkey) return null;
+      return {
+        kind: 'public',
+        raw: trimmed,
+        pubkey,
+        npub: nip19.npubEncode(pubkey),
+      };
+    }
+    if (decoded.type === 'nprofile' && decoded.data && typeof decoded.data === 'object') {
+      if (!allowPublicKey) return null;
+      const pubkey = normalizeHexPubkey((decoded.data as { pubkey?: unknown }).pubkey);
+      if (!pubkey) return null;
+      return {
+        kind: 'public',
+        raw: trimmed,
+        pubkey,
+        npub: nip19.npubEncode(pubkey),
+      };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 function normalizeSeedWords(seedWords: string): string {
   return seedWords.trim().toLowerCase().replace(/\s+/g, ' ');
 }

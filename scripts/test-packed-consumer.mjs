@@ -211,6 +211,10 @@ const sanitizedRemote = normalizeSharedLoginRemoteSignerSession({
 if (!sanitizedRemote || sanitizedRemote.connection.includes("secret=")) {
     throw new Error("identity sharedLogin remote signer normalization mismatch");
 }
+const sharedHelper = createSharedLoginAppHelper({ defaultEnabled: false });
+if (typeof sharedHelper.removeAccount !== "function") {
+    throw new Error("identity sharedLogin removeAccount missing");
+}
 const sampleHex = "a".repeat(64);
 const sampleNpub = encodeNpub(sampleHex);
 if (parseNostrProfileInput("@" + sampleNpub)?.pubkey !== sampleHex) {
