@@ -13,3 +13,12 @@ test('the shared editor exports and compiles as a standalone Svelte 5 component'
     assert.deepEqual(warnings.map(w=>w.code),[]);
   }
 });
+
+test('picture and banner fields render as full-width rows with optional image upload support', ()=>{
+  const source=readFileSync(new URL('./PublicProfileEditor.svelte',import.meta.url),'utf8');
+  assert.match(source,/onuploadimage\?:\s*\(/);
+  assert.match(source,/isImageField\s*=\s*\(key:\s*string\):\s*key is ImageField\s*=>\s*key === 'picture' \|\| key === 'banner'/);
+  assert.match(source,/class="field wide"/);
+  assert.match(source,/accept="image\/\*"/);
+  assert.match(source,/aria-label=\{key==='picture'\?'Upload picture':'Upload banner'\}/);
+});

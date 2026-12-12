@@ -30,6 +30,9 @@ Use `@iris/svelte-ui/PublicProfileEditor.svelte` with the signed profile
 event. An undefined event means loading; null represents a confirmed empty
 history. Render the editor keyed by the active account. Its `onsaveraw(edits, base)`
 callback receives the original event and only changed fields as exact JSON text.
+Pass an optional `onuploadimage(file, field, { signal, onProgress })` callback
+returning the uploaded image URL to show Upload buttons next to the full-width
+Picture URL and Banner URL rows.
 Apps using `AppNostrClient` can call `readOwnProfileHead(client, pubkey)` and
 return `saveOwnRawProfileEdits(client, pubkey, base, edits)` from that callback.
 Both functions are exported from `@iris/hashtree-app/profileEdits`.

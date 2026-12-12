@@ -1,23 +1,35 @@
+<script module lang="ts">
+  let nextEditorId = 0;
+</script>
+
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { buildRawProfileDraft, compareRawProfileEvents, diffRawProfileFields, equalJsonValues, readRawProfileFields, validateJsonValue } from '@iris/profile-events';
   type RawEvent = {id: string; pubkey: string; kind: number; created_at: number; content: string; tags: string[][]; sig: string};
   type Row = {id: number; key: string; text: string; type: 'Text' | 'JSON'};
+  type ImageField = 'picture' | 'banner';
+  interface ImageUploadOptions {
+    signal?: AbortSignal;
+    onProgress?: (progress: number) => void;
+  }
   interface Props {
     event: RawEvent | null | undefined;
     onsaveraw?: (edits: Record<string, string | undefined>, base: RawEvent | null) => Promise<unknown>;
     onsave?: (edits: Record<string, unknown>, base: RawEvent | null) => Promise<unknown>;
+    onuploadimage?: (file: File, field: ImageField, options?: ImageUploadOptions) => Promise<string>;
     disabled?: boolean;
     oncancel?: () => void;
     blockedReason?: string;
     lightningAddress?: string;
   }
-  let { event, onsaveraw, onsave, disabled = false, oncancel, blockedReason = '', lightningAddress = '' }: Props = $props();
+  let { event, onsaveraw, onsave, onuploadimage, disabled = false, oncancel, blockedReason = '', lightningAddress = '' }: Props = $props();
+  const editorId = `profile-editor-${++nextEditorId}`;
   const standard = [
     ['name', 'Username'], ['display_name', 'Display name'], ['about', 'Bio'],
     ['website', 'Website'], ['picture', 'Picture URL'], ['banner', 'Banner URL'],
     ['nip05', 'Nostr address (NIP-05)'], ['lud16', 'Lightning address'],
   ];
+  const isImageField = (key: string): key is ImageField => key === 'picture' || key === 'banner';
   const empty = {content:'{}',tags:[],created_at:0};
   let base = $state.raw<RawEvent | null | undefined>(undefined);
   let original = $state.raw<Record<string,string>>({});
@@ -29,10 +41,26 @@
   let success = $state('');
   let malformed = $state(false);
   let reviewing = $state(false);
+  let uploading = $state<Record<ImageField, boolean>>({ picture: false, banner: false });
+  let uploadProgress = $state<Record<ImageField, number>>({ picture: 0, banner: 0 });
+  let uploadError = $state<Record<ImageField, string>>({ picture: '', banner: '' });
+  const fileInputs: Record<ImageField, HTMLInputElement | null> = { picture: null, banner: null };
+  const uploadControllers: Record<ImageField, AbortController | null> = { picture: null, banner: null };
+  const anyUploading = $derived(uploading.picture || uploading.banner);
   let nextId = 0;
   const common = (key:string, data:Record<string,string>) => standard.some(([name])=>name===key) &&
     (!Object.hasOwn(data,key) || data[key].startsWith('"'));
+  function abortUploads() {
+    for (const field of ['picture', 'banner'] as const) {
+      uploadControllers[field]?.abort();
+      uploadControllers[field] = null;
+      uploading[field] = false;
+      uploadProgress[field] = 0;
+      uploadError[field] = '';
+    }
+  }
   function load(value:RawEvent|null|undefined) {
+    abortUploads();
     base=value;
     try { original=readRawProfileFields(value?.content ?? '{}'); malformed=false; }
     catch { original={}; malformed=true; }
@@ -46,11 +74,64 @@
     const latest=event;
     untrack(()=>{
       const ownerChanged = base !== undefined && latest !== undefined && (base?.pubkey ?? null) !== (latest?.pubkey ?? null);
-      if (ownerChanged || (!dirty && !busy && (base===undefined || (base?.id??null)!==(latest?.id??null)))) load(latest);
+      if (ownerChanged || (!dirty && !busy && !anyUploading && (base===undefined || (base?.id??null)!==(latest?.id??null)))) load(latest);
     });
   });
+  onDestroy(abortUploads);
   const remoteChanged = $derived(event !== undefined && base !== undefined && (base?.id??null)!==(event?.id??null));
   function changed() { dirty=true; reviewing=false; error=''; success=''; }
+  function isImageFile(file: File): boolean {
+    const mime = file.type?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    if (mime) return mime.startsWith('image/');
+    return /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(file.name);
+  }
+  function uploadLabel(field: ImageField): string {
+    if (!uploading[field]) return 'Upload';
+    const pct = Math.round(uploadProgress[field] * 100);
+    return pct > 0 && pct < 100 ? `Uploading ${pct}%` : 'Uploading…';
+  }
+  async function handleImageUpload(field: ImageField, input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !onuploadimage || disabled || busy || !!blockedReason || uploading[field]) return;
+    if (!isImageFile(file)) {
+      uploadError[field] = 'Select an image file.';
+      return;
+    }
+    const startOwner = base?.pubkey ?? null;
+    const controller = new AbortController();
+    uploadControllers[field]?.abort();
+    uploadControllers[field] = controller;
+    uploading[field] = true;
+    uploadProgress[field] = 0;
+    uploadError[field] = '';
+    try {
+      const url = await onuploadimage(file, field, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (controller.signal.aborted || uploadControllers[field] !== controller) return;
+          if (Number.isFinite(progress)) uploadProgress[field] = Math.max(0, Math.min(1, progress));
+        },
+      });
+      if (controller.signal.aborted || uploadControllers[field] !== controller) return;
+      if (event !== undefined && (event?.pubkey ?? null) !== startOwner) return;
+      const trimmed = typeof url === 'string' ? url.trim() : '';
+      if (!trimmed) throw Error('Upload did not return a URL.');
+      text[field] = trimmed;
+      changed();
+    } catch (e) {
+      if (controller.signal.aborted || uploadControllers[field] !== controller) return;
+      if (event === undefined || (event?.pubkey ?? null) === startOwner) {
+        uploadError[field] = e instanceof Error ? e.message : String(e);
+      }
+    } finally {
+      if (uploadControllers[field] === controller) {
+        uploadControllers[field] = null;
+        uploading[field] = false;
+        uploadProgress[field] = 0;
+      }
+    }
+  }
   function containsSecretKey(content: string, tags: readonly (readonly string[])[]): boolean {
     if (/nsec1/i.test(content) || /nsec1/i.test(JSON.stringify(tags))) return true;
     try { if (/nsec1/i.test(JSON.stringify(JSON.parse(content)))) return true; } catch { /* raw check ran */ }
@@ -75,6 +156,7 @@
   }
   let draft=$state.raw<ReturnType<typeof preview>>();
   function review() {
+    if (anyUploading) return;
     try {
       draft=preview();
       if (!draft.changes.fields.length) { error='There are no changes to publish.'; return; }
@@ -82,7 +164,7 @@
     } catch(e) { error=e instanceof Error?e.message:String(e); }
   }
   async function publish() {
-    if (!draft || busy || disabled || blockedReason || base===undefined || !reviewing) return;
+    if (!draft || busy || anyUploading || disabled || blockedReason || base===undefined || !reviewing) return;
     const startBase = base;
     const startOwner = base?.pubkey ?? null;
     busy=true; error='';
@@ -153,10 +235,41 @@
         <fieldset disabled={disabled||busy||!!blockedReason}>
           <div class="grid">
             {#each standard.filter(([key])=>common(key,original)) as [key,label]}
-              <label class:wide={key==='about'}>{label}
-                {#if key==='about'}<textarea rows="3" bind:value={text[key]} oninput={changed}></textarea>
-                {:else}<input bind:value={text[key]} oninput={changed} />{/if}
-              </label>
+              {#if isImageField(key)}
+                <div class="field wide">
+                  <label for={`${editorId}-${key}`}>{label}</label>
+                  <div class="url-row">
+                    <input
+                      id={`${editorId}-${key}`}
+                      bind:value={text[key]}
+                      disabled={uploading[key]}
+                      oninput={()=>{uploadError[key]='';changed();}}
+                    />
+                    {#if onuploadimage}
+                      <input
+                        bind:this={fileInputs[key]}
+                        type="file"
+                        accept="image/*"
+                        hidden
+                        onchange={(e)=>void handleImageUpload(key, e.currentTarget)}
+                      />
+                      <button
+                        type="button"
+                        class="upload"
+                        aria-label={key==='picture'?'Upload picture':'Upload banner'}
+                        disabled={uploading[key]}
+                        onclick={()=>fileInputs[key]?.click()}
+                      >{uploadLabel(key)}</button>
+                    {/if}
+                  </div>
+                  {#if uploadError[key]}<p class="field-error" role="alert">{uploadError[key]}</p>{/if}
+                </div>
+              {:else}
+                <label class:wide={key==='about'}>{label}
+                  {#if key==='about'}<textarea rows="3" bind:value={text[key]} oninput={changed}></textarea>
+                  {:else}<input bind:value={text[key]} oninput={changed} />{/if}
+                </label>
+              {/if}
             {/each}
           </div>
           {#if lightningAddress && common('lud16',original) && !text.lud16 && !original.lud06}
@@ -177,7 +290,7 @@
             {#each base.tags as tag}<p><strong>{tag[0]==='imeta'?'Image metadata':tag[0]==='i'?'External identity claim':tag[0]}</strong>
               <code>{JSON.stringify(tag)}</code></p>{/each}
           </details>{/if}
-          <div class="buttons"><button type="submit" disabled={!dirty}>Review changes</button>
+          <div class="buttons"><button type="submit" disabled={!dirty||anyUploading}>Review changes</button>
           {#if oncancel}<button type="button" onclick={oncancel}>Cancel</button>{/if}</div>
         </fieldset>
       </form>
@@ -192,6 +305,12 @@
   fieldset { padding:0; border:0; margin:0; min-width:0; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.7rem; }
   label { display:grid; gap:.28rem; min-width:0; font-size:.9em; }
+  .field { display:grid; gap:.28rem; min-width:0; font-size:.9em; }
+  .field > label { font-size:1em; }
+  .url-row { display:flex; align-items:stretch; gap:.5rem; min-width:0; }
+  .url-row input { flex:1 1 auto; }
+  .upload { flex:0 0 auto; white-space:nowrap; }
+  .field-error { margin:0; font-size:.92em; }
   .wide { grid-column:1/-1; }
   input, textarea, select { box-sizing:border-box; width:100%; min-width:0; border:1px solid color-mix(in srgb,currentColor 30%,transparent);
     border-radius:.45rem; background:transparent; color:inherit; padding:.5rem .65rem; font:inherit; }
