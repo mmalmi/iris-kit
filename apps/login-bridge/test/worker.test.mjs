@@ -42,6 +42,7 @@ test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross
   const ancestorsMatch = csp?.match(/frame-ancestors ([^;]+)/);
   const ancestors = ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean);
   assert.ok(ancestors?.includes('https://worlds.iris.to'));
+  assert.ok(ancestors?.includes('https://games.iris.to'));
   assert.ok(!ancestors?.some((origin) => origin.includes('*') || origin.includes('pages.dev')));
   assert.deepEqual(
     ancestors,
