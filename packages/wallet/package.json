@@ -1,10 +1,10 @@
 {
   "name": "@iris/wallet",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
-  "description": "Shared Cashu wallet protocol, bridge client/host, and per-app helper for Iris apps",
+  "description": "Shared Cashu wallet protocol, bridge client/host, optional local fallback, and per-app helper for Iris apps",
   "exports": {
     ".": {
       "types": "./src/index.ts",
@@ -13,6 +13,26 @@
     "./sharedWallet": {
       "types": "./src/sharedWallet.ts",
       "default": "./dist/sharedWallet.js"
+    },
+    "./local": {
+      "types": "./src/localWallet.ts",
+      "default": "./dist/localWallet.js"
+    }
+  },
+  "peerDependencies": {
+    "@cashu/coco-core": ">=2.0.0",
+    "@cashu/coco-indexeddb": ">=2.0.0",
+    "@scure/bip39": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@cashu/coco-core": {
+      "optional": true
+    },
+    "@cashu/coco-indexeddb": {
+      "optional": true
+    },
+    "@scure/bip39": {
+      "optional": true
     }
   },
   "files": [

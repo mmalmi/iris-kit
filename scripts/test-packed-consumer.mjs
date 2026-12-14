@@ -106,10 +106,13 @@ import {
     stripSharedLoginParamFromUrl,
 } from "@iris/identity/sharedLogin";
 import {
+    createEngineBackedWalletClient,
+    createFallbackWalletClient,
     createSharedWalletAppHelper,
     DEFAULT_SHARED_WALLET_ID,
     getSharedWalletBackupUrl,
     parseSharedWalletParam,
+    sendTokenForAcceptedMints,
     stripSharedWalletParamFromUrl,
 } from "@iris/wallet";
 import {
@@ -227,7 +230,10 @@ if (typeof sharedHelper.removeAccount !== "function") {
 if (parseSharedWalletParam("https://social.iris.to/?irisWallet=1") !== true
     || stripSharedWalletParamFromUrl("https://social.iris.to/?a=1&irisWallet=0#wallet") !== "/?a=1#wallet"
     || getSharedWalletBackupUrl(DEFAULT_SHARED_WALLET_ID) !== "https://wallet.iris.to/#backup"
-    || typeof createSharedWalletAppHelper !== "function") {
+    || typeof createSharedWalletAppHelper !== "function"
+    || typeof createEngineBackedWalletClient !== "function"
+    || typeof createFallbackWalletClient !== "function"
+    || typeof sendTokenForAcceptedMints !== "function") {
     throw new Error("wallet sharedWallet TS mismatch");
 }
 const sampleHex = "a".repeat(64);

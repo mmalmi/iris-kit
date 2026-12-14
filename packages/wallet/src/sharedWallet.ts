@@ -42,6 +42,7 @@ const TOKEN_REQUEST_TIMEOUT_MS = 120_000;
 export type SharedWalletPurpose = 'interactive' | 'zap' | 'routing';
 export type SharedWalletKind = 'main' | 'routing' | 'custom';
 export type SharedWalletOperationKind = 'mint' | 'melt' | 'send' | 'receive';
+export type SharedWalletBackend = 'shared' | 'local' | 'idle';
 
 export interface SharedWalletSummary {
   id: string;
@@ -2118,12 +2119,487 @@ export interface SharedWalletAppHelperOptions {
   defaultEnabled?: boolean;
   storage?: SharedWalletStorage | null;
   clientOptions?: Omit<SharedWalletClientOptions, 'origin' | 'bridgePath'>;
+  /**
+   * Optional lazy local fallback client factory used when the shared `wallet.iris.to`
+   * bridge is disabled (e.g. `htree://` / self-hosted) or unavailable/blocked.
+   */
+  fallbackClient?: () => Promise<SharedWalletClient> | SharedWalletClient;
+}
+
+export interface FallbackWalletClient extends SharedWalletClient {
+  getBackend(): SharedWalletBackend;
+  onBackendChange(listener: (backend: SharedWalletBackend) => void): () => void;
+  resetBackend(): void;
+}
+
+export interface EngineBackedWalletClientOptions {
+  origin?: string;
+  onDestroy?: () => void;
+}
+
+/**
+ * Wraps any local `SharedWalletBridgeEngine` directly into a `SharedWalletClient`
+ * (no cross-origin iframe required).
+ */
+export function createEngineBackedWalletClient(
+  engine: SharedWalletBridgeEngine,
+  options: EngineBackedWalletClientOptions = {},
+): SharedWalletClient {
+  const origin = options.origin ?? 'local';
+  const snapshotListeners = new Map<string, Set<(snapshot: SharedWalletSnapshot) => void>>();
+  let unsubscribeEngine: (() => void) | null = null;
+  let destroyed = false;
+
+  const ensureEngineSub = () => {
+    if (unsubscribeEngine || !engine.subscribeSnapshots) return;
+    unsubscribeEngine = engine.subscribeSnapshots((snapshot) => {
+      const walletId = normalizeSharedWalletId(snapshot.walletId) ?? DEFAULT_SHARED_WALLET_ID;
+      for (const listener of snapshotListeners.get(walletId) ?? []) listener(snapshot);
+      for (const listener of snapshotListeners.get('*') ?? []) listener(snapshot);
+    });
+  };
+
+  const guard = (signal?: AbortSignal) => {
+    if (destroyed) {
+      throw new SharedWalletUnavailableError('Local wallet client has been closed.');
+    }
+    if (signal?.aborted) {
+      throw new SharedWalletError('ABORTED', 'Wallet request cancelled.');
+    }
+  };
+
+  const wrap = async <T>(
+    method: SharedWalletBridgeMethod,
+    signal: AbortSignal | undefined,
+    task: () => Promise<T>,
+  ): Promise<T> => {
+    guard(signal);
+    try {
+      const result = await task();
+      guard(signal);
+      return result;
+    } catch (error) {
+      throw normalizeBridgeError(error, method);
+    }
+  };
+
+  const resolveId = (walletId?: string) => resolveRequestedWalletId(walletId);
+
+  const client: SharedWalletClient = {
+    origin,
+    async connect(_timeoutMs, signal) {
+      guard(signal);
+    },
+    async ping(signal) {
+      guard(signal);
+      return {
+        protocol: SHARED_WALLET_PROTOCOL,
+        version: 1,
+        defaultWalletId: DEFAULT_SHARED_WALLET_ID,
+        capabilities: ['multi-wallet', 'cashu-token', 'bolt11', 'local-fallback'],
+      };
+    },
+    listWallets: (signal) => wrap('listWallets', signal, () => engine.listWallets()),
+    createWallet: (input = {}, signal) => wrap('createWallet', signal, () => engine.createWallet(input)),
+    renameWallet: (walletId, name, signal) => wrap('renameWallet', signal, () => (
+      engine.renameWallet(resolveId(walletId), name)
+    )),
+    initialize: (walletId, signal) => wrap('initialize', signal, () => engine.initialize(resolveId(walletId))),
+    getSnapshot: (walletId, signal) => wrap('getSnapshot', signal, () => engine.getSnapshot(resolveId(walletId))),
+    setActive: (active, walletId, signal) => wrap('setActive', signal, () => (
+      engine.setActive(resolveId(walletId), active)
+    )),
+    addMint: (mintUrl, walletId, signal) => wrap('addMint', signal, () => (
+      engine.addMint(resolveId(walletId), mintUrl)
+    )),
+    setMintTrusted: (mintUrl, trusted, walletId, signal) => wrap('setMintTrusted', signal, () => (
+      engine.setMintTrusted(resolveId(walletId), mintUrl, trusted)
+    )),
+    createMintInvoice: (mintUrl, amountBits, walletId, signal) => wrap('createMintInvoice', signal, () => (
+      engine.createMintInvoice(resolveId(walletId), mintUrl, amountBits)
+    )),
+    refreshMint: (operationId, walletId, signal) => wrap('refreshMint', signal, () => (
+      engine.refreshMint(resolveId(walletId), operationId)
+    )),
+    claimExternalMintQuotes: (quotes, skipMints, walletId, signal) => wrap('claimExternalMintQuotes', signal, () => (
+      engine.claimExternalMintQuotes(resolveId(walletId), quotes, skipMints)
+    )),
+    prepareLockedMintClaim: (quote, walletId, signal) => wrap('prepareLockedMintClaim', signal, () => (
+      engine.prepareLockedMintClaim(resolveId(walletId), quote)
+    )),
+    completeLockedMintClaim: (claimId, signature, legacySignature, walletId, signal) => wrap(
+      'completeLockedMintClaim',
+      signal,
+      () => engine.completeLockedMintClaim(resolveId(walletId), claimId, signature, legacySignature),
+    ),
+    sendToken: (input, signal) => wrap('sendToken', signal, () => (
+      engine.sendToken(resolveId(input.walletId), {
+        mintUrl: input.mintUrl,
+        amountBits: input.amountBits,
+        memo: input.memo,
+        purpose: input.purpose,
+      })
+    )),
+    inspectToken: (token, walletId, signal) => wrap('inspectToken', signal, () => (
+      engine.inspectToken(resolveId(walletId), token)
+    )),
+    receiveToken: (token, trustMint = false, walletId, signal) => wrap('receiveToken', signal, () => (
+      engine.receiveToken(resolveId(walletId), token, trustMint)
+    )),
+    preparePayment: (input, signal) => wrap('preparePayment', signal, () => (
+      engine.preparePayment(resolveId(input.walletId), {
+        invoice: input.invoice,
+        expectedBits: input.expectedBits,
+        intentId: input.intentId,
+        preferredMintUrl: input.preferredMintUrl,
+        purpose: input.purpose,
+      })
+    )),
+    executePayment: (intentId, walletId, purpose, signal) => wrap('executePayment', signal, () => (
+      engine.executePayment(resolveId(walletId), intentId, purpose)
+    )),
+    payInvoice: (input, signal) => wrap('payInvoice', signal, () => (
+      engine.payInvoice(resolveId(input.walletId), {
+        invoice: input.invoice,
+        expectedBits: input.expectedBits,
+        intentId: input.intentId,
+        maxFeeBits: input.maxFeeBits,
+        preferredMintUrl: input.preferredMintUrl,
+        purpose: input.purpose,
+      })
+    )),
+    refreshPayment: (operationId, walletId, signal) => wrap('refreshPayment', signal, () => (
+      engine.refreshPayment(resolveId(walletId), operationId)
+    )),
+    cancelOperation: (operationId, kind, walletId, signal) => wrap('cancelOperation', signal, () => (
+      engine.cancelOperation(resolveId(walletId), operationId, kind)
+    )),
+    subscribeSnapshots(listener, walletId) {
+      const key = walletId ? (normalizeSharedWalletId(walletId) ?? DEFAULT_SHARED_WALLET_ID) : '*';
+      let set = snapshotListeners.get(key);
+      if (!set) {
+        set = new Set();
+        snapshotListeners.set(key, set);
+      }
+      set.add(listener);
+      ensureEngineSub();
+      return () => {
+        const current = snapshotListeners.get(key);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) snapshotListeners.delete(key);
+      };
+    },
+    async openPort(_portOptions, signal) {
+      guard(signal);
+      throw new SharedWalletError('OPERATION_FAILED', 'MessagePort forwarding is not needed for a local wallet.');
+    },
+    destroy() {
+      destroyed = true;
+      unsubscribeEngine?.();
+      unsubscribeEngine = null;
+      snapshotListeners.clear();
+      options.onDestroy?.();
+    },
+  };
+
+  return client;
+}
+
+export interface FallbackWalletClientOptions {
+  primary: () => SharedWalletClient;
+  createFallback: () => Promise<SharedWalletClient> | SharedWalletClient;
+  isPrimaryEnabled?: () => boolean;
+  origin?: string;
+}
+
+function shouldFallbackFromPrimaryError(error: unknown): boolean {
+  if (isSharedWalletUnavailableError(error)) return true;
+  if (error instanceof SharedWalletError && error.code === 'UNAUTHORIZED_ORIGIN') return true;
+  return false;
+}
+
+/**
+ * Shared-first wallet client that tries `wallet.iris.to` when enabled and falls back
+ * lazily to a local wallet only when the shared bridge is disabled, unauthorized, or unreachable.
+ * Never swallows spend denials, balance errors, or other real wallet operation failures.
+ */
+export function createFallbackWalletClient(
+  options: FallbackWalletClientOptions,
+): FallbackWalletClient {
+  let backend: SharedWalletBackend = 'idle';
+  let primaryClient: SharedWalletClient | null = null;
+  let fallbackClient: SharedWalletClient | null = null;
+  let fallbackPromise: Promise<SharedWalletClient> | null = null;
+  let destroyed = false;
+
+  const backendListeners = new Set<(next: SharedWalletBackend) => void>();
+  const subscriptions = new Set<{
+    listener: (snapshot: SharedWalletSnapshot) => void;
+    walletId?: string;
+    unsub: (() => void) | null;
+  }>();
+
+  function setBackend(next: SharedWalletBackend, activeClient: SharedWalletClient | null): void {
+    if (backend === next) return;
+    backend = next;
+    for (const sub of subscriptions) {
+      sub.unsub?.();
+      sub.unsub = activeClient ? activeClient.subscribeSnapshots(sub.listener, sub.walletId) : null;
+    }
+    for (const listener of backendListeners) {
+      try {
+        listener(next);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  function getPrimary(): SharedWalletClient {
+    primaryClient ??= options.primary();
+    return primaryClient;
+  }
+
+  async function getFallback(): Promise<SharedWalletClient> {
+    if (fallbackClient) return fallbackClient;
+    fallbackPromise ??= Promise.resolve(options.createFallback()).then((resolved) => {
+      if (destroyed) {
+        resolved.destroy();
+        throw new SharedWalletUnavailableError('Fallback wallet client has been closed.');
+      }
+      fallbackClient = resolved;
+      return resolved;
+    }).catch((err) => {
+      fallbackPromise = null;
+      throw err;
+    });
+    return fallbackPromise;
+  }
+
+  async function run<T>(
+    invoke: (client: SharedWalletClient) => Promise<T>,
+    allowFallbackAfterInvoke = true,
+  ): Promise<T> {
+    if (destroyed) {
+      throw new SharedWalletUnavailableError('Wallet client has been closed.');
+    }
+    const primaryAllowed = options.isPrimaryEnabled ? options.isPrimaryEnabled() : true;
+    if (backend === 'local' || !primaryAllowed) {
+      const local = await getFallback();
+      setBackend('local', local);
+      return invoke(local);
+    }
+
+    const primary = getPrimary();
+    try {
+      const result = await invoke(primary);
+      setBackend('shared', primary);
+      return result;
+    } catch (error) {
+      if (!allowFallbackAfterInvoke || !shouldFallbackFromPrimaryError(error)) {
+        throw error;
+      }
+      // Do not fall back if a fund-moving request already started on the primary bridge.
+      if (error instanceof SharedWalletError && error.paymentStarted) {
+        throw error;
+      }
+      const local = await getFallback();
+      setBackend('local', local);
+      return invoke(local);
+    }
+  }
+
+  return {
+    get origin() {
+      if (backend === 'local' && fallbackClient) return fallbackClient.origin;
+      if (primaryClient) return primaryClient.origin;
+      return options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN;
+    },
+    getBackend: () => backend,
+    onBackendChange(listener) {
+      backendListeners.add(listener);
+      return () => backendListeners.delete(listener);
+    },
+    resetBackend() {
+      if (destroyed) return;
+      setBackend('idle', null);
+    },
+    connect: (timeoutMs, signal) => run((c) => c.connect(timeoutMs, signal)),
+    ping: (signal) => run((c) => c.ping(signal)),
+    listWallets: (signal) => run((c) => c.listWallets(signal)),
+    createWallet: (input, signal) => run((c) => c.createWallet(input, signal)),
+    renameWallet: (walletId, name, signal) => run((c) => c.renameWallet(walletId, name, signal)),
+    initialize: (walletId, signal) => run((c) => c.initialize(walletId, signal)),
+    getSnapshot: (walletId, signal) => run((c) => c.getSnapshot(walletId, signal)),
+    setActive: (active, walletId, signal) => run((c) => c.setActive(active, walletId, signal)),
+    addMint: (mintUrl, walletId, signal) => run((c) => c.addMint(mintUrl, walletId, signal)),
+    setMintTrusted: (mintUrl, trusted, walletId, signal) => run((c) => (
+      c.setMintTrusted(mintUrl, trusted, walletId, signal)
+    )),
+    createMintInvoice: (mintUrl, amountBits, walletId, signal) => run((c) => (
+      c.createMintInvoice(mintUrl, amountBits, walletId, signal)
+    )),
+    refreshMint: (operationId, walletId, signal) => run((c) => c.refreshMint(operationId, walletId, signal)),
+    claimExternalMintQuotes: (quotes, skipMints, walletId, signal) => run((c) => (
+      c.claimExternalMintQuotes(quotes, skipMints, walletId, signal)
+    )),
+    prepareLockedMintClaim: (quote, walletId, signal) => run((c) => (
+      c.prepareLockedMintClaim(quote, walletId, signal)
+    )),
+    completeLockedMintClaim: (claimId, signature, legacySignature, walletId, signal) => run((c) => (
+      c.completeLockedMintClaim(claimId, signature, legacySignature, walletId, signal)
+    )),
+    sendToken: (input, signal) => run((c) => c.sendToken(input, signal)),
+    inspectToken: (token, walletId, signal) => run((c) => c.inspectToken(token, walletId, signal)),
+    receiveToken: (token, trustMint, walletId, signal) => run((c) => (
+      c.receiveToken(token, trustMint, walletId, signal)
+    )),
+    preparePayment: (input, signal) => run((c) => c.preparePayment(input, signal)),
+    executePayment: (intentId, walletId, purpose, signal) => run((c) => (
+      c.executePayment(intentId, walletId, purpose, signal)
+    )),
+    payInvoice: (input, signal) => run((c) => c.payInvoice(input, signal)),
+    refreshPayment: (operationId, walletId, signal) => run((c) => (
+      c.refreshPayment(operationId, walletId, signal)
+    )),
+    cancelOperation: (operationId, kind, walletId, signal) => run((c) => (
+      c.cancelOperation(operationId, kind, walletId, signal)
+    )),
+    subscribeSnapshots(listener, walletId) {
+      const activeClient = backend === 'local'
+        ? fallbackClient
+        : backend === 'shared'
+          ? primaryClient
+          : null;
+      const entry = {
+        listener,
+        walletId,
+        unsub: activeClient ? activeClient.subscribeSnapshots(listener, walletId) : null,
+      };
+      subscriptions.add(entry);
+      return () => {
+        entry.unsub?.();
+        entry.unsub = null;
+        subscriptions.delete(entry);
+      };
+    },
+    openPort: (portOptions, signal) => run((c) => c.openPort(portOptions, signal)),
+    destroy() {
+      destroyed = true;
+      for (const sub of subscriptions) {
+        sub.unsub?.();
+        sub.unsub = null;
+      }
+      subscriptions.clear();
+      backendListeners.clear();
+      primaryClient?.destroy();
+      primaryClient = null;
+      fallbackClient?.destroy();
+      fallbackClient = null;
+      fallbackPromise = null;
+      backend = 'idle';
+    },
+  };
+}
+
+export interface SendTokenForAcceptedMintsOptions {
+  acceptedMints: readonly string[];
+  amountBits: number;
+  preferredWalletId?: string;
+  memo?: string;
+  purpose?: SharedWalletPurpose;
+  signal?: AbortSignal;
+}
+
+export interface FundedMintTokenResult {
+  walletId: string;
+  walletName: string;
+  mintUrl: string;
+  token: string;
+  amountBits: number;
+  feeBits: number;
+}
+
+function normalizeMintKey(url: string): string {
+  return url.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Finds a wallet (preferring `preferredWalletId`, then a `routing` wallet, then default)
+ * with enough spendable sats on any mint in `acceptedMints`, and issues a Cashu token.
+ * Returns `null` if no wallet has sufficient spendable balance on an accepted mint.
+ */
+export async function sendTokenForAcceptedMints(
+  client: SharedWalletClient,
+  options: SendTokenForAcceptedMintsOptions,
+): Promise<FundedMintTokenResult | null> {
+  const accepted = new Map<string, string>();
+  for (const raw of options.acceptedMints) {
+    const key = normalizeMintKey(raw);
+    if (key) accepted.set(key, raw.trim().replace(/\/+$/, ''));
+  }
+  if (accepted.size === 0) return null;
+
+  const amountBits = Math.max(1, Math.floor(options.amountBits));
+  const { defaultWalletId, wallets } = await client.listWallets(options.signal);
+  const preferredId = normalizeSharedWalletId(options.preferredWalletId);
+
+  const ordered = [...wallets].sort((left, right) => {
+    const score = (w: SharedWalletSummary): number => {
+      if (preferredId && w.id === preferredId) return 0;
+      if (w.kind === 'routing') return 1;
+      if (w.id === defaultWalletId) return 2;
+      return 3;
+    };
+    return score(left) - score(right);
+  });
+
+  for (const wallet of ordered) {
+    if (typeof wallet.spendableBits === 'number' && wallet.spendableBits < amountBits) {
+      continue;
+    }
+    let snapshot: SharedWalletSnapshot;
+    try {
+      snapshot = await client.getSnapshot(wallet.id, options.signal);
+    } catch {
+      continue;
+    }
+    const matching = snapshot.balances
+      .filter((b) => accepted.has(normalizeMintKey(b.mintUrl)) && b.spendableBits >= amountBits)
+      .sort((a, b) => b.spendableBits - a.spendableBits);
+    const chosen = matching[0];
+    if (!chosen) continue;
+
+    const sent = await client.sendToken(
+      {
+        walletId: wallet.id,
+        mintUrl: chosen.mintUrl,
+        amountBits,
+        memo: options.memo,
+        ...(options.purpose ? { purpose: options.purpose } : {}),
+      },
+      options.signal,
+    );
+    return {
+      walletId: wallet.id,
+      walletName: snapshot.walletName || wallet.name,
+      mintUrl: sent.mintUrl || chosen.mintUrl,
+      token: sent.token,
+      amountBits: sent.amountBits,
+      feeBits: sent.feeBits,
+    };
+  }
+
+  return null;
 }
 
 export interface SharedWalletAppHelper {
   readonly origin: string;
   applyFlag(options?: Omit<ApplySharedWalletFlagOptions, 'storage' | 'allowedOrigins' | 'defaultEnabled'>): ApplySharedWalletFlagResult;
   isEnabled(origin?: string | null): boolean;
+  getBackend(): SharedWalletBackend;
+  onBackendChange(listener: (backend: SharedWalletBackend) => void): () => void;
   getSelectedWalletId(): string;
   setSelectedWalletId(walletId: string | null): string;
   onSelectedWalletChange(listener: (walletId: string) => void): () => void;
@@ -2140,7 +2616,18 @@ export function createSharedWalletAppHelper(
   const origin = normalizeSharedWalletOrigin(options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN);
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const selectionListeners = new Set<(walletId: string) => void>();
+  const backendListeners = new Set<(backend: SharedWalletBackend) => void>();
   let client: SharedWalletClient | null = null;
+  let fallbackWrapper: FallbackWalletClient | null = null;
+  let unsubFallbackBackend: (() => void) | null = null;
+
+  const checkEnabled = (currentOrigin?: string | null) => (
+    isSharedWalletEnabled(storage, {
+      origin: currentOrigin,
+      allowedOrigins: options.allowedOrigins,
+      defaultEnabled: options.defaultEnabled,
+    })
+  );
 
   return {
     origin,
@@ -2152,12 +2639,14 @@ export function createSharedWalletAppHelper(
         defaultEnabled: options.defaultEnabled,
       });
     },
-    isEnabled(currentOrigin) {
-      return isSharedWalletEnabled(storage, {
-        origin: currentOrigin,
-        allowedOrigins: options.allowedOrigins,
-        defaultEnabled: options.defaultEnabled,
-      });
+    isEnabled: checkEnabled,
+    getBackend() {
+      if (fallbackWrapper) return fallbackWrapper.getBackend();
+      return client ? 'shared' : 'idle';
+    },
+    onBackendChange(listener) {
+      backendListeners.add(listener);
+      return () => backendListeners.delete(listener);
     },
     getSelectedWalletId() {
       return readSharedWalletSelection(storage);
@@ -2172,11 +2661,26 @@ export function createSharedWalletAppHelper(
       return () => selectionListeners.delete(listener);
     },
     getClient() {
-      client ??= createSharedWalletClient({
+      if (client) return client;
+      const createPrimary = () => createSharedWalletClient({
         ...options.clientOptions,
         origin,
         bridgePath: options.bridgePath,
       });
+      if (options.fallbackClient) {
+        fallbackWrapper = createFallbackWalletClient({
+          primary: createPrimary,
+          createFallback: options.fallbackClient,
+          isPrimaryEnabled: () => checkEnabled(),
+          origin,
+        });
+        unsubFallbackBackend = fallbackWrapper.onBackendChange((next) => {
+          for (const listener of backendListeners) listener(next);
+        });
+        client = fallbackWrapper;
+      } else {
+        client = createPrimary();
+      }
       return client;
     },
     getManageUrl(walletId) {
@@ -2200,9 +2704,13 @@ export function createSharedWalletAppHelper(
       });
     },
     destroy() {
+      unsubFallbackBackend?.();
+      unsubFallbackBackend = null;
       client?.destroy();
       client = null;
+      fallbackWrapper = null;
       selectionListeners.clear();
+      backendListeners.clear();
     },
   };
 }

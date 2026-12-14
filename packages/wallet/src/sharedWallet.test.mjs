@@ -6,7 +6,10 @@ import {
   DEFAULT_SHARED_WALLET_ORIGIN,
   SHARED_WALLET_PROTOCOL,
   SharedWalletError,
+  SharedWalletUnavailableError,
   applySharedWalletFlag,
+  createEngineBackedWalletClient,
+  createFallbackWalletClient,
   createSharedWalletAppHelper,
   createSharedWalletBridgeHost,
   createSharedWalletClient,
@@ -18,9 +21,14 @@ import {
   isSharedWalletEnabled,
   parseSharedWalletParam,
   readSharedWalletSelection,
+  sendTokenForAcceptedMints,
   stripSharedWalletParamFromUrl,
   writeSharedWalletSelection,
 } from '../dist/sharedWallet.js';
+import {
+  createLocalCashuWalletClient,
+  createLocalCashuWalletEngine,
+} from '../dist/localWallet.js';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -460,5 +468,353 @@ test('bridge rejects unauthorized origins and blocks seed export methods', async
     void childWindow;
   } finally {
     host.stop();
+  }
+});
+
+function createMockCocoDeps() {
+  const walletState = new Map();
+  let opSeq = 0;
+
+  const amt = (n) => ({ toNumber: () => (typeof n === 'number' ? n : n.toNumber()) });
+
+  return {
+    Amount: { from: amt },
+    generateMnemonic: () => ({
+      mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+      seed: new Uint8Array(64).fill(7),
+    }),
+    parseSecret: (raw) => {
+      if (raw.trim() === 'valid-phrase') {
+        return { seed: new Uint8Array(64).fill(9), mnemonic: 'valid-phrase' };
+      }
+      throw new Error('Bad secret');
+    },
+    getTokenMetadata: (token) => {
+      if (!token.startsWith('cashuA')) throw new Error('Bad token');
+      const [, mint, amount] = token.split('|');
+      return { mint, unit: 'sat', amount: Number(amount), memo: 'test' };
+    },
+    createRepository: async (dbName) => ({
+      name: dbName,
+      async init() {},
+      db: { close() {} },
+    }),
+    initializeCoco: async ({ repo }) => {
+      const state = walletState.get(repo.name) ?? {
+        mints: new Map(),
+        balances: new Map(),
+        history: [],
+        listeners: new Map(),
+      };
+      walletState.set(repo.name, state);
+      const fire = (ev) => {
+        for (const fn of state.listeners.get(ev) ?? []) fn();
+      };
+      return {
+        wallet: {
+          balances: {
+            byMint: async ({ trustedOnly } = {}) => {
+              const out = {};
+              for (const [url, bal] of state.balances) {
+                const m = state.mints.get(url);
+                if (trustedOnly && !m?.trusted) continue;
+                out[url] = { spendable: amt(bal), reserved: amt(0), total: amt(bal) };
+              }
+              return out;
+            },
+          },
+          encodeToken: (tok) => `cashuA|${tok.mint}|${tok.amount}`,
+          restore: async () => {},
+        },
+        mint: {
+          getAllMints: async () => [...state.mints.values()],
+          addMint: async (url, { trusted = false } = {}) => {
+            state.mints.set(url, { mintUrl: url, name: new URL(url).hostname, trusted });
+          },
+          trustMint: async (url) => {
+            const m = state.mints.get(url);
+            if (m) m.trusted = true;
+          },
+          untrustMint: async (url) => {
+            const m = state.mints.get(url);
+            if (m) m.trusted = false;
+          },
+          isTrustedMint: async (url) => state.mints.get(url)?.trusted === true,
+        },
+        history: {
+          getPaginatedHistory: async () => state.history,
+        },
+        quotes: {
+          mint: {
+            create: async ({ mintUrl, amount }) => ({
+              quoteId: `mq_${++opSeq}`,
+              request: `lnbc${amount.toNumber()}n1mock`,
+              expiry: Math.floor(Date.now() / 1000) + 600,
+              mintUrl,
+            }),
+          },
+          melt: {
+            create: async ({ mintUrl }) => ({
+              quoteId: `lq_${++opSeq}`,
+              amount: amt(10),
+              mintUrl,
+            }),
+          },
+        },
+        ops: {
+          mint: {
+            prepare: async ({ quote, amount }) => ({
+              id: `mop_${++opSeq}`,
+              mintUrl: quote.mintUrl,
+              state: 'prepared',
+              amount,
+            }),
+            refresh: async (id) => ({
+              id,
+              mintUrl: 'https://mint.example',
+              state: 'finalized',
+              amount: amt(50),
+            }),
+          },
+          send: {
+            prepare: async ({ mintUrl, amount }) => {
+              const cur = state.balances.get(mintUrl) ?? 0;
+              if (cur < amount.toNumber()) throw new Error('Insufficient funds');
+              return { id: `sop_${++opSeq}`, mintUrl, state: 'prepared', amount, _val: amount.toNumber() };
+            },
+            execute: async (id) => {
+              const firstMint = [...state.balances.entries()].find(([, v]) => v > 0);
+              const [mintUrl, cur] = firstMint ?? ['https://mint.example', 0];
+              const delta = Math.min(cur, 16);
+              state.balances.set(mintUrl, cur - delta);
+              const op = { id, mintUrl, state: 'finalized', amount: amt(delta), fee: amt(0) };
+              fire('send:pending');
+              return { operation: op, token: { mint: mintUrl, amount: delta } };
+            },
+            cancel: async () => {},
+          },
+          receive: {
+            prepare: async ({ token }) => {
+              const [, mint, amount] = token.split('|');
+              const id = `rop_${++opSeq}`;
+              state._pendingRecv = { id, mint, amount: Number(amount) };
+              return { id, mintUrl: mint, state: 'prepared', amount: amt(Number(amount)) };
+            },
+            execute: async (id) => {
+              const p = state._pendingRecv;
+              state.balances.set(p.mint, (state.balances.get(p.mint) ?? 0) + p.amount);
+              fire('receive-op:finalized');
+              return { id, mintUrl: p.mint, state: 'finalized', amount: amt(p.amount) };
+            },
+            cancel: async () => {},
+          },
+          melt: {
+            get: async () => undefined,
+            getByQuote: async () => undefined,
+            prepare: async ({ quote }) => ({
+              id: `lop_${++opSeq}`,
+              mintUrl: quote.mintUrl,
+              state: 'prepared',
+              amount: amt(10),
+              fee_reserve: amt(1),
+            }),
+            execute: async (id) => ({
+              id,
+              mintUrl: 'https://mint.example',
+              state: 'finalized',
+              amount: amt(10),
+              effectiveFee: amt(1),
+            }),
+            refresh: async (id) => ({
+              id,
+              mintUrl: 'https://mint.example',
+              state: 'finalized',
+              amount: amt(10),
+              effectiveFee: amt(1),
+            }),
+            cancel: async () => {},
+            reclaim: async () => {},
+          },
+        },
+        on: (ev, fn) => {
+          const set = state.listeners.get(ev) ?? new Set();
+          set.add(fn);
+          state.listeners.set(ev, set);
+        },
+        pauseSubscriptions: async () => {},
+        resumeSubscriptions: async () => {},
+        dispose: async () => {},
+      };
+    },
+  };
+}
+
+function createMemoryMetaStore() {
+  const map = new Map();
+  return {
+    async get(k) { return map.get(k); },
+    async set(k, v) { map.set(k, v); },
+    async delete(k) { map.delete(k); },
+  };
+}
+
+test('createLocalCashuWalletEngine and createLocalCashuWalletClient handle multi-wallet, receive/send, backup, and mint matching', async () => {
+  const metaStore = createMemoryMetaStore();
+  const deps = createMockCocoDeps();
+  const engine = await createLocalCashuWalletEngine({ metaStore, deps });
+  const client = createEngineBackedWalletClient(engine);
+
+  try {
+    const list1 = await client.listWallets();
+    assert.equal(list1.defaultWalletId, DEFAULT_SHARED_WALLET_ID);
+    assert.equal(list1.wallets.length, 1);
+    assert.equal(list1.wallets[0].name, 'Local Wallet');
+
+    const backup = await engine.exportBackup();
+    assert.ok(backup.mnemonic?.startsWith('abandon '));
+    assert.equal(backup.seedHex.length, 128);
+
+    const routing = await client.createWallet({ name: 'Routing Pocket', kind: 'routing' });
+    assert.equal(routing.kind, 'routing');
+
+    const snapshots = [];
+    const unsub = client.subscribeSnapshots((snap) => snapshots.push(snap), routing.id);
+
+    await client.addMint('https://mint.minibits.cash/Bitcoin/', routing.id);
+    const recv = await client.receiveToken('cashuA|https://mint.minibits.cash/Bitcoin|50', true, routing.id);
+    assert.equal(recv.amountBits, 50);
+
+    const snap = await client.getSnapshot(routing.id);
+    assert.equal(snap.spendableBits, 50);
+    assert.equal(snap.balances[0].mintUrl, 'https://mint.minibits.cash/Bitcoin');
+    assert.ok(snapshots.length >= 1);
+
+    // sendTokenForAcceptedMints prefers routing wallet and matches mint without trailing slash.
+    const funded = await sendTokenForAcceptedMints(client, {
+      acceptedMints: ['https://mint.minibits.cash/Bitcoin/'],
+      amountBits: 16,
+      memo: 'Nostr VPN exit',
+    });
+    assert.ok(funded);
+    assert.equal(funded.walletId, routing.id);
+    assert.equal(funded.token, 'cashuA|https://mint.minibits.cash/Bitcoin|16');
+
+    // No wallet has balance on an unaccepted mint -> returns null cleanly.
+    const noMatch = await sendTokenForAcceptedMints(client, {
+      acceptedMints: ['https://other.mint.example'],
+      amountBits: 10,
+    });
+    assert.equal(noMatch, null);
+
+    unsub();
+  } finally {
+    client.destroy();
+    await engine.dispose();
+  }
+
+  // Also test createLocalCashuWalletClient convenience wrapper.
+  const localClient = await createLocalCashuWalletClient({ metaStore, deps });
+  try {
+    const imported = await localClient.importWallet({ name: 'Restored', secret: 'valid-phrase' });
+    assert.equal(imported.name, 'Restored');
+    const bkp = await localClient.exportBackup(imported.id);
+    assert.equal(bkp.mnemonic, 'valid-phrase');
+  } finally {
+    localClient.destroy();
+  }
+});
+
+test('createFallbackWalletClient uses shared first, falls back only on unavailability, and preserves real errors', async () => {
+  const localClient = await createLocalCashuWalletClient({
+    metaStore: createMemoryMetaStore(),
+    deps: createMockCocoDeps(),
+  });
+  let fallbackCalls = 0;
+
+  // 1) Primary unavailable -> lazy fallback to local, backend flips to 'local'.
+  const failingPrimary = {
+    origin: DEFAULT_SHARED_WALLET_ORIGIN,
+    connect: async () => { throw new SharedWalletUnavailableError('Bridge blocked'); },
+    ping: async () => { throw new SharedWalletUnavailableError('Bridge blocked'); },
+    listWallets: async () => { throw new SharedWalletUnavailableError('Bridge blocked'); },
+    getSnapshot: async () => { throw new SharedWalletUnavailableError('Bridge blocked'); },
+    sendToken: async () => { throw new SharedWalletError('SPEND_DENIED', 'Denied by policy'); },
+    subscribeSnapshots: () => () => {},
+    destroy() {},
+  };
+
+  const backends = [];
+  const fb = createFallbackWalletClient({
+    primary: () => failingPrimary,
+    createFallback: async () => {
+      fallbackCalls += 1;
+      return localClient;
+    },
+    isPrimaryEnabled: () => true,
+  });
+  fb.onBackendChange((b) => backends.push(b));
+
+  try {
+    assert.equal(fb.getBackend(), 'idle');
+    const wallets = await fb.listWallets();
+    assert.equal(wallets.defaultWalletId, DEFAULT_SHARED_WALLET_ID);
+    assert.equal(fb.getBackend(), 'local');
+    assert.deepEqual(backends, ['local']);
+    assert.equal(fallbackCalls, 1);
+
+    // Subsequent calls reuse local without re-probing primary.
+    const snap = await fb.getSnapshot();
+    assert.equal(snap.walletId, DEFAULT_SHARED_WALLET_ID);
+    assert.equal(fallbackCalls, 1);
+  } finally {
+    fb.destroy();
+  }
+
+  // 2) Real SPEND_DENIED or paymentStarted=true error on primary MUST NOT fall back to local!
+  let fallbackTriggeredOnSpend = false;
+  const strictPrimary = {
+    origin: DEFAULT_SHARED_WALLET_ORIGIN,
+    sendToken: async () => { throw new SharedWalletError('SPEND_DENIED', 'User declined'); },
+    payInvoice: async () => { throw new SharedWalletError('BRIDGE_TIMEOUT', 'Uncertain', true); },
+    subscribeSnapshots: () => () => {},
+    destroy() {},
+  };
+  const strictFb = createFallbackWalletClient({
+    primary: () => strictPrimary,
+    createFallback: async () => {
+      fallbackTriggeredOnSpend = true;
+      return localClient;
+    },
+  });
+  try {
+    await assert.rejects(
+      () => strictFb.sendToken({ amountBits: 10 }),
+      (err) => err instanceof SharedWalletError && err.code === 'SPEND_DENIED',
+    );
+    await assert.rejects(
+      () => strictFb.payInvoice({ invoice: 'lnbc10n1x', expectedBits: 10, intentId: 'i1', maxFeeBits: 2 }),
+      (err) => err instanceof SharedWalletError && err.paymentStarted === true,
+    );
+    assert.equal(fallbackTriggeredOnSpend, false);
+  } finally {
+    strictFb.destroy();
+  }
+
+  // 3) Helper with fallbackClient skips shared bridge when disabled (e.g. htree:// origin).
+  const helper = createSharedWalletAppHelper({
+    defaultEnabled: false,
+    storage: createMemoryStorage(),
+    fallbackClient: () => createLocalCashuWalletClient({
+      metaStore: createMemoryMetaStore(),
+      deps: createMockCocoDeps(),
+    }),
+  });
+  try {
+    const client = helper.getClient();
+    const list = await client.listWallets();
+    assert.equal(list.wallets.length, 1);
+    assert.equal(helper.getBackend(), 'local');
+  } finally {
+    helper.destroy();
   }
 });
