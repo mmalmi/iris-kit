@@ -32,7 +32,6 @@ export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
   'https://groups.iris.to',
   'https://iris.to',
   'https://drive.iris.to',
-  'https://worlds.iris.to',
   'https://games.iris.to',
 ] as const;
 
