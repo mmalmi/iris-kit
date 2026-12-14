@@ -1,11 +1,8 @@
-import {
-  createSharedLoginBridgeHost,
-  DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS,
-} from '../../../packages/identity/src/sharedLogin.ts';
+import { createSharedLoginBridgeHost } from '../../../packages/identity/src/sharedLogin.ts';
 import { createBrowserSharedLoginStoreBackend } from './blockStore.ts';
 import { createBrowserSharedLoginVault } from './vaultStore.ts';
 
-function resolveAllowedOrigins(): readonly string[] {
+function resolveAllowedOrigins(): readonly string[] | undefined {
   const configured = import.meta.env.VITE_IRIS_LOGIN_ALLOWED_ORIGINS;
   if (typeof configured === 'string' && configured.trim()) {
     const parsed = configured
@@ -14,14 +11,15 @@ function resolveAllowedOrigins(): readonly string[] {
       .filter(Boolean);
     if (parsed.length > 0) return parsed;
   }
-  return DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS;
+  return undefined;
 }
 
 const vault = createBrowserSharedLoginVault();
 const storeBackend = createBrowserSharedLoginStoreBackend();
+const allowedOrigins = resolveAllowedOrigins();
 const host = createSharedLoginBridgeHost({
   vault,
   storeBackend,
-  allowedOrigins: resolveAllowedOrigins(),
+  ...(allowedOrigins ? { allowedOrigins } : {}),
 });
 host.start();

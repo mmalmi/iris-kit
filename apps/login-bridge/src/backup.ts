@@ -387,8 +387,27 @@ extensionConnectBtn?.addEventListener('click', async () => {
   }
 });
 
-window.addEventListener('hashchange', () => void render());
-window.addEventListener('load', syncExtensionButton);
-window.setTimeout(syncExtensionButton, 500);
+function isFramedWindow(): boolean {
+  try {
+    return window.top !== window.self;
+  } catch {
+    return true;
+  }
+}
 
-void render();
+if (isFramedWindow()) {
+  const notice = document.createElement('main');
+  notice.style.cssText = 'max-width:480px;margin:64px auto;padding:24px;font-family:system-ui,sans-serif;text-align:center;';
+  const heading = document.createElement('h1');
+  heading.textContent = 'Open in a top-level tab';
+  const body = document.createElement('p');
+  body.textContent = 'Account backup cannot be displayed inside an embedded frame.';
+  notice.append(heading, body);
+  document.body.replaceChildren(notice);
+} else {
+  window.addEventListener('hashchange', () => void render());
+  window.addEventListener('load', syncExtensionButton);
+  window.setTimeout(syncExtensionButton, 500);
+
+  void render();
+}

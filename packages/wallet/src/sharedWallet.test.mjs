@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_SHARED_WALLET_ALLOWED_HTREE_APPS,
   DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS,
+  DEFAULT_SHARED_WALLET_BRIDGE_PATH,
+  DEFAULT_SHARED_WALLET_EMBED_PATH,
   DEFAULT_SHARED_WALLET_ID,
   DEFAULT_SHARED_WALLET_ORIGIN,
   SHARED_WALLET_PROTOCOL,
   SharedWalletError,
   SharedWalletUnavailableError,
   applySharedWalletFlag,
+  buildSharedWalletFramePolicy,
   createEngineBackedWalletClient,
   createFallbackWalletClient,
   createSharedWalletAppHelper,
@@ -19,8 +23,10 @@ import {
   getSharedWalletUrl,
   isDefaultSharedWalletOrigin,
   isSharedWalletEnabled,
+  parseLocalHtreeWalletAppOrigin,
   parseSharedWalletParam,
   readSharedWalletSelection,
+  resolveSharedWalletOrigin,
   sendTokenForAcceptedMints,
   stripSharedWalletParamFromUrl,
   writeSharedWalletSelection,
@@ -333,13 +339,13 @@ test('selection persistence and wallet.iris.to deep-link URLs', () => {
   assert.equal(getSharedWalletUrl({ walletId: 'default' }), 'https://wallet.iris.to/');
   assert.equal(getSharedWalletUrl({ walletId: 'routing-pocket' }), 'https://wallet.iris.to/?wallet=routing-pocket');
   assert.equal(getSharedWalletBackupUrl('routing-pocket'), 'https://wallet.iris.to/?wallet=routing-pocket#backup');
-  assert.equal(getSharedWalletEmbedUrl({ walletId: 'default', theme: 'dark' }), 'https://wallet.iris.to/embed?theme=dark');
-  assert.equal(getSharedWalletEmbedUrl({ walletId: 'routing-pocket', theme: 'light' }), 'https://wallet.iris.to/embed?wallet=routing-pocket&theme=light');
+  assert.equal(getSharedWalletEmbedUrl({ walletId: 'default', theme: 'dark' }), 'https://wallet.iris.to/embed.html?theme=dark');
+  assert.equal(getSharedWalletEmbedUrl({ walletId: 'routing-pocket', theme: 'light' }), 'https://wallet.iris.to/embed.html?wallet=routing-pocket&theme=light');
 
   const helper = createSharedWalletAppHelper({ storage });
   assert.equal(helper.getSelectedWalletId(), 'routing-pocket');
   assert.equal(helper.getBackupUrl(), 'https://wallet.iris.to/?wallet=routing-pocket#backup');
-  assert.equal(helper.getEmbedUrl({ theme: 'dark' }), 'https://wallet.iris.to/embed?wallet=routing-pocket&theme=dark');
+  assert.equal(helper.getEmbedUrl({ theme: 'dark' }), 'https://wallet.iris.to/embed.html?wallet=routing-pocket&theme=dark');
   helper.destroy();
 });
 
@@ -817,4 +823,119 @@ test('createFallbackWalletClient uses shared first, falls back only on unavailab
   } finally {
     helper.destroy();
   }
+});
+
+test('uses /bridge.html and /embed.html without rewrites and scopes same-publisher iris.localhost bridges to whitelisted apps', async () => {
+  assert.equal(DEFAULT_SHARED_WALLET_BRIDGE_PATH, '/bridge.html');
+  assert.equal(DEFAULT_SHARED_WALLET_EMBED_PATH, '/embed.html');
+
+  const pubA = 'npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm';
+  const pubB = 'npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0';
+  const torrentsA = `http://torrents.${pubA}.iris.localhost:17321`;
+  const walletA = `http://wallet.${pubA}.iris.localhost:17321`;
+  const loginA = `http://login.${pubA}.iris.localhost:17321`;
+  const untrustedA = `http://untrusted.${pubA}.iris.localhost:17321`;
+  const torrentsB = `http://torrents.${pubB}.iris.localhost:17321`;
+  const torrentsWrongPort = `http://torrents.${pubA}.iris.localhost:9999`;
+
+  assert.deepEqual(parseLocalHtreeWalletAppOrigin(torrentsA), {
+    protocol: 'http:',
+    app: 'torrents',
+    npub: pubA,
+    port: '17321',
+    origin: torrentsA,
+  });
+  assert.equal(parseLocalHtreeWalletAppOrigin('http://a.b.npub1abc.iris.localhost:17321'), null);
+
+  assert.equal(resolveSharedWalletOrigin(torrentsA), walletA);
+  assert.equal(resolveSharedWalletOrigin(untrustedA), DEFAULT_SHARED_WALLET_ORIGIN);
+  assert.equal(resolveSharedWalletOrigin(walletA), DEFAULT_SHARED_WALLET_ORIGIN);
+  assert.equal(resolveSharedWalletOrigin(loginA), DEFAULT_SHARED_WALLET_ORIGIN);
+  assert.equal(resolveSharedWalletOrigin('https://torrents.iris.to'), DEFAULT_SHARED_WALLET_ORIGIN);
+
+  assert.equal(isDefaultSharedWalletOrigin(torrentsA), true);
+  assert.equal(isDefaultSharedWalletOrigin(untrustedA), false);
+  assert.equal(isDefaultSharedWalletOrigin(walletA), false);
+  assert.equal(isDefaultSharedWalletOrigin(loginA), false);
+
+  const policy = buildSharedWalletFramePolicy();
+  assert.equal(policy.version, 1);
+  assert.equal(policy.default, 'none');
+  assert.deepEqual(policy.paths['/bridge.html']?.samePublisherApps, [...DEFAULT_SHARED_WALLET_ALLOWED_HTREE_APPS]);
+  assert.deepEqual(policy.paths['/embed.html']?.samePublisherApps, [...DEFAULT_SHARED_WALLET_ALLOWED_HTREE_APPS]);
+
+  const replies = [];
+  const parentWin = {
+    postMessage(data, targetOrigin) {
+      replies.push({ data, targetOrigin });
+    },
+  };
+  const hostWin = {
+    parent: parentWin,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const engine = {
+    listWallets: async () => [],
+    subscribeSnapshots: () => () => {},
+  };
+  const localHost = createSharedWalletBridgeHost({
+    engine,
+    hostOrigin: walletA,
+    win: hostWin,
+  });
+
+  for (const [origin, id] of [
+    [torrentsA, 'ok-torrents'],
+    [untrustedA, 'deny-untrusted'],
+    [torrentsB, 'deny-other-npub'],
+    [torrentsWrongPort, 'deny-wrong-port'],
+    [walletA, 'deny-self'],
+    [loginA, 'deny-login'],
+    ['https://torrents.iris.to', 'deny-https-on-local'],
+  ]) {
+    await localHost.handleMessage({
+      origin,
+      source: parentWin,
+      data: { protocol: SHARED_WALLET_PROTOCOL, id, method: 'ping' },
+    });
+  }
+
+  assert.deepEqual(
+    replies.map((entry) => [entry.data.id, entry.data.ok, entry.data.error?.code ?? null]),
+    [
+      ['ok-torrents', true, null],
+      ['deny-untrusted', false, 'UNAUTHORIZED_ORIGIN'],
+      ['deny-other-npub', false, 'UNAUTHORIZED_ORIGIN'],
+      ['deny-wrong-port', false, 'UNAUTHORIZED_ORIGIN'],
+      ['deny-self', false, 'UNAUTHORIZED_ORIGIN'],
+      ['deny-login', false, 'UNAUTHORIZED_ORIGIN'],
+      ['deny-https-on-local', false, 'UNAUTHORIZED_ORIGIN'],
+    ],
+  );
+
+  // Production wallet.iris.to host rejects local iris.localhost origins.
+  replies.length = 0;
+  const prodHost = createSharedWalletBridgeHost({
+    engine,
+    hostOrigin: DEFAULT_SHARED_WALLET_ORIGIN,
+    win: hostWin,
+  });
+  await prodHost.handleMessage({
+    origin: torrentsA,
+    source: parentWin,
+    data: { protocol: SHARED_WALLET_PROTOCOL, id: 'deny-local-on-prod', method: 'ping' },
+  });
+  await prodHost.handleMessage({
+    origin: 'https://torrents.iris.to',
+    source: parentWin,
+    data: { protocol: SHARED_WALLET_PROTOCOL, id: 'ok-prod', method: 'ping' },
+  });
+  assert.deepEqual(
+    replies.map((entry) => [entry.data.id, entry.data.ok, entry.data.error?.code ?? null]),
+    [
+      ['deny-local-on-prod', false, 'UNAUTHORIZED_ORIGIN'],
+      ['ok-prod', true, null],
+    ],
+  );
 });

@@ -1,7 +1,8 @@
 export const SHARED_WALLET_PROTOCOL = 'iris-wallet-v1' as const;
 export const DEFAULT_SHARED_WALLET_ORIGIN = 'https://wallet.iris.to';
-export const DEFAULT_SHARED_WALLET_BRIDGE_PATH = '/bridge';
-export const DEFAULT_SHARED_WALLET_EMBED_PATH = '/embed';
+export const DEFAULT_SHARED_WALLET_BRIDGE_PATH = '/bridge.html';
+export const DEFAULT_SHARED_WALLET_EMBED_PATH = '/embed.html';
+export const DEFAULT_SHARED_WALLET_HTREE_APP = 'wallet';
 export const DEFAULT_SHARED_WALLET_ID = 'default';
 
 export const DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS = [
@@ -26,6 +27,122 @@ export const DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS = [
   'https://games.iris.to',
   'https://torrents.iris.to',
 ] as const;
+
+export const DEFAULT_SHARED_WALLET_ALLOWED_HTREE_APPS = [
+  'social',
+  'video',
+  'chat',
+  'iris-chat-site',
+  'meet',
+  'meet-site',
+  'audio',
+  'boards',
+  'calendar',
+  'contacts',
+  'git',
+  'maps',
+  'market',
+  'nostreddit',
+  'nostreddit-site',
+  'graph',
+  'appstore',
+  'enshittifier',
+  'groups',
+  'iris-groups-site',
+  'sites',
+  'iris',
+  'iris-client-site',
+  'drive',
+  'files',
+  'games',
+  'torrents',
+] as const;
+
+export interface LocalHtreeWalletAppOrigin {
+  protocol: 'http:' | 'https:';
+  app: string;
+  npub: string;
+  port: string;
+  origin: string;
+}
+
+export interface SharedWalletFramePathPolicy {
+  readonly samePublisherApps: readonly string[];
+}
+
+export interface SharedWalletFramePolicy {
+  readonly version: 1;
+  readonly default: 'none';
+  readonly paths: Readonly<Record<string, SharedWalletFramePathPolicy>>;
+}
+
+const LOCAL_HTREE_APP_HOST_PATTERN = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(npub1[0-9a-z]+)\.iris\.localhost$/i;
+const HTREE_APP_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function parseLocalHtreeWalletAppOrigin(
+  value: string | null | undefined,
+): LocalHtreeWalletAppOrigin | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const match = LOCAL_HTREE_APP_HOST_PATTERN.exec(parsed.hostname);
+    if (!match) return null;
+    return {
+      protocol: parsed.protocol,
+      app: match[1].toLowerCase(),
+      npub: match[2].toLowerCase(),
+      port: parsed.port,
+      origin: parsed.origin,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAllowedHtreeApps(apps?: readonly string[]): Set<string> {
+  const result = new Set<string>();
+  for (const raw of apps ?? DEFAULT_SHARED_WALLET_ALLOWED_HTREE_APPS) {
+    const normalized = raw.trim().toLowerCase();
+    if (HTREE_APP_LABEL_PATTERN.test(normalized)) {
+      result.add(normalized);
+    }
+  }
+  return result;
+}
+
+export function resolveSharedWalletOrigin(
+  currentOrigin: string | null | undefined = defaultWindowOrigin(),
+  allowedHtreeApps?: readonly string[],
+): string {
+  const parsed = parseLocalHtreeWalletAppOrigin(currentOrigin);
+  if (parsed && parsed.app !== DEFAULT_SHARED_WALLET_HTREE_APP) {
+    const allowed = normalizeAllowedHtreeApps(allowedHtreeApps);
+    if (allowed.has(parsed.app)) {
+      const port = parsed.port ? `:${parsed.port}` : '';
+      return `${parsed.protocol}//${DEFAULT_SHARED_WALLET_HTREE_APP}.${parsed.npub}.iris.localhost${port}`;
+    }
+  }
+  return DEFAULT_SHARED_WALLET_ORIGIN;
+}
+
+export function buildSharedWalletFramePolicy(
+  allowedHtreeApps: readonly string[] = DEFAULT_SHARED_WALLET_ALLOWED_HTREE_APPS,
+): SharedWalletFramePolicy {
+  const apps = [...normalizeAllowedHtreeApps(allowedHtreeApps)];
+  return {
+    version: 1,
+    default: 'none',
+    paths: {
+      [DEFAULT_SHARED_WALLET_BRIDGE_PATH]: {
+        samePublisherApps: apps,
+      },
+      [DEFAULT_SHARED_WALLET_EMBED_PATH]: {
+        samePublisherApps: apps,
+      },
+    },
+  };
+}
 
 export const IRIS_WALLET_QUERY_PARAM = 'irisWallet';
 export const IRIS_WALLET_ENABLED_STORAGE_KEY = 'iris:shared-wallet:enabled';
@@ -271,7 +388,7 @@ export function getSharedWalletUrl(options: {
   walletId?: string;
   hash?: string;
 } = {}): string {
-  const origin = normalizeSharedWalletOrigin(options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN);
+  const origin = normalizeSharedWalletOrigin(options.origin ?? resolveSharedWalletOrigin());
   const url = new URL('/', origin);
   const walletId = normalizeSharedWalletId(options.walletId);
   if (walletId && walletId !== DEFAULT_SHARED_WALLET_ID) {
@@ -285,7 +402,7 @@ export function getSharedWalletUrl(options: {
 
 export function getSharedWalletBackupUrl(
   walletId?: string,
-  origin: string = DEFAULT_SHARED_WALLET_ORIGIN,
+  origin: string = resolveSharedWalletOrigin(),
 ): string {
   return getSharedWalletUrl({ origin, walletId, hash: 'backup' });
 }
@@ -296,7 +413,7 @@ export function getSharedWalletEmbedUrl(options: {
   walletId?: string;
   theme?: 'dark' | 'light';
 } = {}): string {
-  const origin = normalizeSharedWalletOrigin(options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN);
+  const origin = normalizeSharedWalletOrigin(options.origin ?? resolveSharedWalletOrigin());
   const url = new URL(options.embedPath ?? DEFAULT_SHARED_WALLET_EMBED_PATH, origin);
   const walletId = normalizeSharedWalletId(options.walletId);
   if (walletId && walletId !== DEFAULT_SHARED_WALLET_ID) {
@@ -378,7 +495,8 @@ function defaultWindowOrigin(): string | null {
 
 export function isDefaultSharedWalletOrigin(
   origin: string | null | undefined = defaultWindowOrigin(),
-  allowedOrigins: readonly string[] = DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS,
+  allowedOrigins?: readonly string[],
+  allowedHtreeApps?: readonly string[],
 ): boolean {
   if (!origin) return false;
   let normalized: string;
@@ -387,11 +505,18 @@ export function isDefaultSharedWalletOrigin(
   } catch {
     return false;
   }
-  for (const candidate of allowedOrigins) {
+  const effectiveAllowedOrigins = allowedOrigins ?? DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS;
+  for (const candidate of effectiveAllowedOrigins) {
     try {
       if (normalizeSharedWalletOrigin(candidate) === normalized) return true;
     } catch {
       // Ignore invalid allowlist entry.
+    }
+  }
+  if (allowedOrigins === undefined || allowedHtreeApps !== undefined) {
+    const localHtree = parseLocalHtreeWalletAppOrigin(normalized);
+    if (localHtree && localHtree.app !== DEFAULT_SHARED_WALLET_HTREE_APP) {
+      return normalizeAllowedHtreeApps(allowedHtreeApps).has(localHtree.app);
     }
   }
   return false;
@@ -1070,7 +1195,7 @@ function buildRpcClientMethods(
 }
 
 export function createSharedWalletClient(options: SharedWalletClientOptions = {}): SharedWalletClient {
-  const origin = normalizeSharedWalletOrigin(options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN);
+  const origin = normalizeSharedWalletOrigin(options.origin ?? resolveSharedWalletOrigin());
   const bridgePath = options.bridgePath ?? DEFAULT_SHARED_WALLET_BRIDGE_PATH;
   const bridgeUrl = new URL(bridgePath, origin).toString();
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
@@ -1394,7 +1519,7 @@ export function createSharedWalletPortClient(
     tokenTimeoutMs?: number;
   } = {},
 ): SharedWalletClient {
-  const origin = options.origin ? normalizeSharedWalletOrigin(options.origin) : DEFAULT_SHARED_WALLET_ORIGIN;
+  const origin = options.origin ? normalizeSharedWalletOrigin(options.origin) : resolveSharedWalletOrigin();
   const timeouts = {
     requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
     paymentTimeoutMs: options.paymentTimeoutMs ?? PAYMENT_REQUEST_TIMEOUT_MS,
@@ -1528,6 +1653,8 @@ export interface SharedWalletBridgeHostWindow {
 export interface SharedWalletBridgeHostOptions {
   engine: SharedWalletBridgeEngine;
   allowedOrigins?: readonly string[];
+  allowedHtreeApps?: readonly string[];
+  hostOrigin?: string | null;
   win?: SharedWalletBridgeHostWindow | null;
   authorizeSpend?: (context: SharedWalletSpendPolicyContext) => void | Promise<void>;
 }
@@ -1541,11 +1668,37 @@ export interface SharedWalletBridgeHost {
 export function createSharedWalletBridgeHost(
   options: SharedWalletBridgeHostOptions,
 ): SharedWalletBridgeHost {
+  const explicitAllowedOrigins = options.allowedOrigins !== undefined;
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS).map(normalizeSharedWalletOrigin),
   );
+  const allowedHtreeApps = normalizeAllowedHtreeApps(options.allowedHtreeApps);
   const hostWindow: SharedWalletBridgeHostWindow | null = options.win
     ?? (typeof window !== 'undefined' ? (window as unknown as SharedWalletBridgeHostWindow) : null);
+
+  function resolveCurrentHostOrigin(): string | null {
+    if (options.hostOrigin !== undefined) return options.hostOrigin;
+    return defaultWindowOrigin();
+  }
+
+  function isCallerOriginAllowed(callerOrigin: string): boolean {
+    const localHost = parseLocalHtreeWalletAppOrigin(resolveCurrentHostOrigin());
+    if (localHost) {
+      const localCaller = parseLocalHtreeWalletAppOrigin(callerOrigin);
+      if (
+        localCaller
+        && localCaller.protocol === localHost.protocol
+        && localCaller.npub === localHost.npub
+        && localCaller.port === localHost.port
+        && localCaller.app !== localHost.app
+        && allowedHtreeApps.has(localCaller.app)
+      ) {
+        return true;
+      }
+      return explicitAllowedOrigins ? allowedOrigins.has(callerOrigin) : false;
+    }
+    return allowedOrigins.has(callerOrigin);
+  }
 
   type SubscriberTarget = {
     sendSnapshot(snapshot: SharedWalletSnapshot): void;
@@ -2029,7 +2182,7 @@ export function createSharedWalletBridgeHost(
       return;
     }
 
-    if (!allowedOrigins.has(callerOrigin)) {
+    if (!isCallerOriginAllowed(callerOrigin)) {
       (source as Window).postMessage(
         {
           protocol: SHARED_WALLET_PROTOCOL,
@@ -2414,7 +2567,7 @@ export function createFallbackWalletClient(
     get origin() {
       if (backend === 'local' && fallbackClient) return fallbackClient.origin;
       if (primaryClient) return primaryClient.origin;
-      return options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN;
+      return options.origin ?? resolveSharedWalletOrigin();
     },
     getBackend: () => backend,
     onBackendChange(listener) {
@@ -2613,7 +2766,7 @@ export interface SharedWalletAppHelper {
 export function createSharedWalletAppHelper(
   options: SharedWalletAppHelperOptions = {},
 ): SharedWalletAppHelper {
-  const origin = normalizeSharedWalletOrigin(options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN);
+  const origin = normalizeSharedWalletOrigin(options.origin ?? resolveSharedWalletOrigin());
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const selectionListeners = new Set<(walletId: string) => void>();
   const backendListeners = new Set<(backend: SharedWalletBackend) => void>();

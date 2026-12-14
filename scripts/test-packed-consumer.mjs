@@ -99,19 +99,26 @@ import {
     formatZapAmount,
 } from "@iris/svelte-ui/exchangeRates";
 import {
+    buildSharedLoginFramePolicy,
     createSharedLoginAppHelper,
+    DEFAULT_SHARED_LOGIN_BRIDGE_PATH,
     normalizeSharedLoginRemoteSignerSession,
     parseSharedLoginParam,
+    resolveSharedLoginOrigin,
     SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
     stripSharedLoginParamFromUrl,
 } from "@iris/identity/sharedLogin";
 import {
+    buildSharedWalletFramePolicy,
     createEngineBackedWalletClient,
     createFallbackWalletClient,
     createSharedWalletAppHelper,
+    DEFAULT_SHARED_WALLET_BRIDGE_PATH,
+    DEFAULT_SHARED_WALLET_EMBED_PATH,
     DEFAULT_SHARED_WALLET_ID,
     getSharedWalletBackupUrl,
     parseSharedWalletParam,
+    resolveSharedWalletOrigin,
     sendTokenForAcceptedMints,
     stripSharedWalletParamFromUrl,
 } from "@iris/wallet";
@@ -230,6 +237,15 @@ if (typeof sharedHelper.removeAccount !== "function") {
 if (parseSharedWalletParam("https://social.iris.to/?irisWallet=1") !== true
     || stripSharedWalletParamFromUrl("https://social.iris.to/?a=1&irisWallet=0#wallet") !== "/?a=1#wallet"
     || getSharedWalletBackupUrl(DEFAULT_SHARED_WALLET_ID) !== "https://wallet.iris.to/#backup"
+    || DEFAULT_SHARED_LOGIN_BRIDGE_PATH !== "/bridge.html"
+    || DEFAULT_SHARED_WALLET_BRIDGE_PATH !== "/bridge.html"
+    || DEFAULT_SHARED_WALLET_EMBED_PATH !== "/embed.html"
+    || resolveSharedLoginOrigin("http://torrents.npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm.iris.localhost:17321")
+        !== "http://login.npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm.iris.localhost:17321"
+    || resolveSharedWalletOrigin("http://torrents.npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm.iris.localhost:17321")
+        !== "http://wallet.npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm.iris.localhost:17321"
+    || buildSharedLoginFramePolicy().default !== "none"
+    || buildSharedWalletFramePolicy().default !== "none"
     || typeof createSharedWalletAppHelper !== "function"
     || typeof createEngineBackedWalletClient !== "function"
     || typeof createFallbackWalletClient !== "function"

@@ -2,22 +2,28 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import {
+  DEFAULT_SHARED_LOGIN_ALLOWED_HTREE_APPS,
+  DEFAULT_SHARED_LOGIN_BRIDGE_PATH,
   DEFAULT_SHARED_LOGIN_ORIGIN,
   SHARED_LOGIN_PROTOCOL,
   SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   SharedLoginError,
   SharedLoginUnavailableError,
   applySharedLoginFlag,
+  buildSharedLoginFramePolicy,
   createSharedLoginAppHelper,
   createSharedLoginBridgeHost,
   createSharedLoginClient,
   createSharedLoginVault,
   getSharedLoginBackupUrl,
+  isDefaultSharedLoginOrigin,
   isSharedLoginEnabled,
   isSharedLoginRemoteSignerSession,
   normalizeSharedLoginRemoteSignerSession,
+  parseLocalHtreeAppOrigin,
   parseSharedLoginParam,
   readSharedLoginSelection,
+  resolveSharedLoginOrigin,
   stripSharedLoginParamFromUrl,
   verifySharedLoginSignedEvent,
   writeSharedLoginSelection,
@@ -889,4 +895,104 @@ test('createSharedLoginAppHelper coordinates multi-account, per-app identity sel
   assert.equal(await socialApp.removeAccount(carol.pubkey), true);
   assert.equal(socialApp.readSelection(), null);
   assert.equal(state.identities.some((entry) => entry.pubkey === carol.pubkey), false);
+});
+
+test('uses /bridge.html without rewrites and scopes same-publisher iris.localhost bridges to whitelisted apps', async () => {
+  assert.equal(DEFAULT_SHARED_LOGIN_BRIDGE_PATH, '/bridge.html');
+
+  const pubA = 'npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm';
+  const pubB = 'npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0';
+  const torrentsA = `http://torrents.${pubA}.iris.localhost:17321`;
+  const walletA = `http://wallet.${pubA}.iris.localhost:17321`;
+  const loginA = `http://login.${pubA}.iris.localhost:17321`;
+  const untrustedA = `http://untrusted.${pubA}.iris.localhost:17321`;
+  const torrentsB = `http://torrents.${pubB}.iris.localhost:17321`;
+  const torrentsWrongPort = `http://torrents.${pubA}.iris.localhost:9999`;
+
+  assert.deepEqual(parseLocalHtreeAppOrigin(torrentsA), {
+    protocol: 'http:',
+    app: 'torrents',
+    npub: pubA,
+    port: '17321',
+    origin: torrentsA,
+  });
+  assert.equal(parseLocalHtreeAppOrigin('http://a.b.npub1abc.iris.localhost:17321'), null);
+  assert.equal(parseLocalHtreeAppOrigin('https://torrents.iris.to'), null);
+
+  assert.equal(resolveSharedLoginOrigin(torrentsA), loginA);
+  assert.equal(resolveSharedLoginOrigin(walletA), loginA);
+  assert.equal(resolveSharedLoginOrigin(untrustedA), DEFAULT_SHARED_LOGIN_ORIGIN);
+  assert.equal(resolveSharedLoginOrigin(loginA), DEFAULT_SHARED_LOGIN_ORIGIN);
+  assert.equal(resolveSharedLoginOrigin('https://torrents.iris.to'), DEFAULT_SHARED_LOGIN_ORIGIN);
+
+  assert.equal(isDefaultSharedLoginOrigin(torrentsA), true);
+  assert.equal(isDefaultSharedLoginOrigin(walletA), true);
+  assert.equal(isDefaultSharedLoginOrigin(untrustedA), false);
+  assert.equal(isDefaultSharedLoginOrigin(loginA), false);
+  assert.equal(isDefaultSharedLoginOrigin('http://localhost:5173'), false);
+
+  const policy = buildSharedLoginFramePolicy();
+  assert.equal(policy.version, 1);
+  assert.equal(policy.default, 'none');
+  assert.deepEqual(policy.paths['/bridge.html']?.samePublisherApps, [...DEFAULT_SHARED_LOGIN_ALLOWED_HTREE_APPS]);
+
+  // Verify local htree login host accepts exact same-publisher + exact port whitelisted apps only.
+  const vault = createMemoryVault();
+  const replies = [];
+  const parentWin = {
+    postMessage(data, targetOrigin) {
+      replies.push({ data, targetOrigin });
+    },
+  };
+  let listener = null;
+  const hostWin = {
+    parent: parentWin,
+    addEventListener(_t, fn) { listener = fn; },
+    removeEventListener() { listener = null; },
+  };
+  const localHost = createSharedLoginBridgeHost({
+    vault,
+    hostOrigin: loginA,
+    win: hostWin,
+  });
+  localHost.start();
+
+  const sendPing = (origin, id) => listener({
+    origin,
+    source: parentWin,
+    data: { protocol: SHARED_LOGIN_PROTOCOL, id, method: 'ping' },
+  });
+
+  sendPing(torrentsA, 'ok-torrents');
+  sendPing(walletA, 'ok-wallet');
+  sendPing(untrustedA, 'deny-untrusted');
+  sendPing(torrentsB, 'deny-other-npub');
+  sendPing(torrentsWrongPort, 'deny-wrong-port');
+  sendPing(loginA, 'deny-self');
+  sendPing('https://torrents.iris.to', 'deny-https-on-local');
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.deepEqual(
+    replies.map((entry) => [entry.data.id, entry.targetOrigin, entry.data.ok]),
+    [
+      ['ok-torrents', torrentsA, true],
+      ['ok-wallet', walletA, true],
+    ],
+  );
+
+  // Verify production https://login.iris.to host NEVER accepts *.iris.localhost callers.
+  replies.length = 0;
+  const prodHost = createSharedLoginBridgeHost({
+    vault,
+    hostOrigin: DEFAULT_SHARED_LOGIN_ORIGIN,
+    win: hostWin,
+  });
+  prodHost.start();
+  sendPing(torrentsA, 'deny-local-on-prod');
+  sendPing('https://torrents.iris.to', 'ok-prod');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(
+    replies.map((entry) => [entry.data.id, entry.targetOrigin, entry.data.ok]),
+    [['ok-prod', 'https://torrents.iris.to', true]],
+  );
 });

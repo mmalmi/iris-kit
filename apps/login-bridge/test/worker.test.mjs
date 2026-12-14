@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS } from '../../../packages/identity/src/sharedLogin.ts';
+import {
+  buildSharedLoginFramePolicy,
+  DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS,
+  DEFAULT_SHARED_LOGIN_BRIDGE_PATH,
+} from '../../../packages/identity/src/sharedLogin.ts';
 import worker from '../scripts/https-static-assets-worker.mjs';
 
 function createMockEnv(files, extra = {}) {
@@ -29,31 +33,38 @@ test('redirects http to https with 308', async () => {
   assert.equal(response.headers.get('location'), 'https://login.iris.to/bridge');
 });
 
-test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross-origin, and no X-Frame-Options', async () => {
-  const env = createMockEnv({ '/bridge.html': '<!doctype html><script type="module" src="/assets/bridge-abcdef12.js"></script>' });
-  const response = await worker.fetch(new Request('https://login.iris.to/bridge'), env);
-  assert.equal(response.status, 200);
-  const csp = response.headers.get('content-security-policy');
-  assert.ok(csp?.includes('frame-ancestors https://social.iris.to https://video.iris.to https://chat.iris.to'));
-  assert.ok(csp?.includes('https://meet.iris.to'));
-  assert.ok(csp?.includes('https://market.iris.to'));
-  assert.ok(csp?.includes("connect-src wss:"));
-  assert.ok(csp?.includes("script-src 'self'"));
-  const ancestorsMatch = csp?.match(/frame-ancestors ([^;]+)/);
-  const ancestors = ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean);
-  assert.ok(!ancestors?.includes('https://worlds.iris.to'));
-  assert.ok(ancestors?.includes('https://games.iris.to'));
-  assert.ok(ancestors?.includes('https://torrents.iris.to'));
-  assert.ok(ancestors?.includes('https://wallet.iris.to'));
-  assert.ok(!ancestors?.some((origin) => origin.includes('*') || origin.includes('pages.dev')));
-  assert.deepEqual(
-    ancestors,
-    [...DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS],
-  );
-  assert.equal(response.headers.get('x-frame-options'), null);
-  assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
-  assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin');
-  assert.equal(response.headers.get('cache-control'), 'no-store');
+test('/bridge.html (and legacy /bridge) sets explicit pilot frame-ancestors, COEP require-corp, CORP cross-origin, and no X-Frame-Options', async () => {
+  assert.equal(DEFAULT_SHARED_LOGIN_BRIDGE_PATH, '/bridge.html');
+  const env = createMockEnv({ '/bridge.html': '<!doctype html><script type="module" src="./assets/bridge-abcdef12.js"></script>' });
+  for (const path of ['/bridge.html', '/bridge']) {
+    const response = await worker.fetch(new Request(`https://login.iris.to${path}`), env);
+    assert.equal(response.status, 200);
+    const csp = response.headers.get('content-security-policy');
+    assert.ok(csp?.includes('frame-ancestors https://social.iris.to https://video.iris.to https://chat.iris.to'));
+    assert.ok(csp?.includes('https://meet.iris.to'));
+    assert.ok(csp?.includes('https://market.iris.to'));
+    assert.ok(csp?.includes("connect-src wss:"));
+    assert.ok(csp?.includes("script-src 'self'"));
+    const ancestorsMatch = csp?.match(/frame-ancestors ([^;]+)/);
+    const ancestors = ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean);
+    assert.ok(!ancestors?.includes('https://worlds.iris.to'));
+    assert.ok(ancestors?.includes('https://games.iris.to'));
+    assert.ok(ancestors?.includes('https://torrents.iris.to'));
+    assert.ok(ancestors?.includes('https://wallet.iris.to'));
+    assert.ok(!ancestors?.some((origin) => origin.includes('*') || origin.includes('pages.dev')));
+    assert.deepEqual(
+      ancestors,
+      [...DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS],
+    );
+    assert.equal(response.headers.get('x-frame-options'), null);
+    assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
+    assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  const policy = buildSharedLoginFramePolicy();
+  assert.equal(policy.default, 'none');
+  assert.ok(policy.paths['/bridge.html']?.samePublisherApps.includes('torrents'));
+  assert.ok(policy.paths['/bridge.html']?.samePublisherApps.includes('wallet'));
 });
 
 test('/ backup page forbids framing completely and sets COOP same-origin', async () => {

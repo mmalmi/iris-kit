@@ -12,7 +12,8 @@ export interface SharedLoginEventSigner {
 
 export const SHARED_LOGIN_PROTOCOL = 'iris-login-v1' as const;
 export const DEFAULT_SHARED_LOGIN_ORIGIN = 'https://login.iris.to';
-export const DEFAULT_SHARED_LOGIN_BRIDGE_PATH = '/bridge';
+export const DEFAULT_SHARED_LOGIN_BRIDGE_PATH = '/bridge.html';
+export const DEFAULT_SHARED_LOGIN_HTREE_APP = 'login';
 export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
   'https://social.iris.to',
   'https://video.iris.to',
@@ -36,6 +37,118 @@ export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
   'https://torrents.iris.to',
   'https://wallet.iris.to',
 ] as const;
+
+export const DEFAULT_SHARED_LOGIN_ALLOWED_HTREE_APPS = [
+  'social',
+  'video',
+  'chat',
+  'iris-chat-site',
+  'meet',
+  'meet-site',
+  'audio',
+  'boards',
+  'calendar',
+  'contacts',
+  'git',
+  'maps',
+  'market',
+  'nostreddit',
+  'nostreddit-site',
+  'graph',
+  'appstore',
+  'enshittifier',
+  'groups',
+  'iris-groups-site',
+  'sites',
+  'iris',
+  'iris-client-site',
+  'drive',
+  'files',
+  'games',
+  'torrents',
+  'wallet',
+] as const;
+
+export interface LocalHtreeAppOrigin {
+  protocol: 'http:' | 'https:';
+  app: string;
+  npub: string;
+  port: string;
+  origin: string;
+}
+
+export interface SharedLoginFramePathPolicy {
+  readonly samePublisherApps: readonly string[];
+}
+
+export interface SharedLoginFramePolicy {
+  readonly version: 1;
+  readonly default: 'none';
+  readonly paths: Readonly<Record<string, SharedLoginFramePathPolicy>>;
+}
+
+const LOCAL_HTREE_APP_HOST_PATTERN = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(npub1[0-9a-z]+)\.iris\.localhost$/i;
+const HTREE_APP_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function parseLocalHtreeAppOrigin(value: string | null | undefined): LocalHtreeAppOrigin | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const match = LOCAL_HTREE_APP_HOST_PATTERN.exec(parsed.hostname);
+    if (!match) return null;
+    return {
+      protocol: parsed.protocol,
+      app: match[1].toLowerCase(),
+      npub: match[2].toLowerCase(),
+      port: parsed.port,
+      origin: parsed.origin,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAllowedHtreeApps(apps?: readonly string[]): Set<string> {
+  const result = new Set<string>();
+  for (const raw of apps ?? DEFAULT_SHARED_LOGIN_ALLOWED_HTREE_APPS) {
+    const normalized = raw.trim().toLowerCase();
+    if (HTREE_APP_LABEL_PATTERN.test(normalized)) {
+      result.add(normalized);
+    }
+  }
+  return result;
+}
+
+export function resolveSharedLoginOrigin(
+  currentOrigin: string | null | undefined = defaultWindowOrigin(),
+  allowedHtreeApps?: readonly string[],
+): string {
+  const parsed = parseLocalHtreeAppOrigin(currentOrigin);
+  if (parsed && parsed.app !== DEFAULT_SHARED_LOGIN_HTREE_APP) {
+    const allowed = normalizeAllowedHtreeApps(allowedHtreeApps);
+    if (allowed.has(parsed.app)) {
+      const port = parsed.port ? `:${parsed.port}` : '';
+      return `${parsed.protocol}//${DEFAULT_SHARED_LOGIN_HTREE_APP}.${parsed.npub}.iris.localhost${port}`;
+    }
+  }
+  return DEFAULT_SHARED_LOGIN_ORIGIN;
+}
+
+export function buildSharedLoginFramePolicy(
+  allowedHtreeApps: readonly string[] = DEFAULT_SHARED_LOGIN_ALLOWED_HTREE_APPS,
+): SharedLoginFramePolicy {
+  const apps = [...normalizeAllowedHtreeApps(allowedHtreeApps)];
+  return {
+    version: 1,
+    default: 'none',
+    paths: {
+      [DEFAULT_SHARED_LOGIN_BRIDGE_PATH]: {
+        samePublisherApps: apps,
+      },
+    },
+  };
+}
 
 export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';
 export const IRIS_LOGIN_ENABLED_STORAGE_KEY = 'iris:shared-login:enabled';
@@ -308,7 +421,7 @@ export function normalizeOrigin(value: string): string {
 
 export function getSharedLoginBackupUrl(
   npub?: string | null,
-  origin: string = DEFAULT_SHARED_LOGIN_ORIGIN,
+  origin: string = resolveSharedLoginOrigin(),
 ): string {
   const normalizedOrigin = normalizeOrigin(origin);
   const trimmed = typeof npub === 'string' ? npub.trim() : '';
@@ -402,7 +515,8 @@ function defaultWindowOrigin(): string | null {
 
 export function isDefaultSharedLoginOrigin(
   origin: string | null | undefined = defaultWindowOrigin(),
-  allowedOrigins: readonly string[] = DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS,
+  allowedOrigins?: readonly string[],
+  allowedHtreeApps?: readonly string[],
 ): boolean {
   if (!origin) return false;
   let normalized: string;
@@ -411,11 +525,18 @@ export function isDefaultSharedLoginOrigin(
   } catch {
     return false;
   }
-  for (const candidate of allowedOrigins) {
+  const effectiveAllowedOrigins = allowedOrigins ?? DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS;
+  for (const candidate of effectiveAllowedOrigins) {
     try {
       if (normalizeOrigin(candidate) === normalized) return true;
     } catch {
       // Ignore invalid allowlist entry.
+    }
+  }
+  if (allowedOrigins === undefined || allowedHtreeApps !== undefined) {
+    const localHtree = parseLocalHtreeAppOrigin(normalized);
+    if (localHtree && localHtree.app !== DEFAULT_SHARED_LOGIN_HTREE_APP) {
+      return normalizeAllowedHtreeApps(allowedHtreeApps).has(localHtree.app);
     }
   }
   return false;
@@ -1120,7 +1241,7 @@ function resolveGlobalNip07(): LocalNip07Extension | null {
 }
 
 export function createSharedLoginClient(options: SharedLoginClientOptions = {}): SharedLoginClient {
-  const origin = normalizeOrigin(options.origin ?? DEFAULT_SHARED_LOGIN_ORIGIN);
+  const origin = normalizeOrigin(options.origin ?? resolveSharedLoginOrigin());
   const bridgePath = options.bridgePath ?? DEFAULT_SHARED_LOGIN_BRIDGE_PATH;
   const bridgeUrl = new URL(bridgePath, origin).toString();
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
@@ -2247,7 +2368,7 @@ export function createSharedLoginAppHelper(options: SharedLoginAppHelperOptions 
   }
 
   function getOrigin(): string {
-    return configuredOrigin() ?? DEFAULT_SHARED_LOGIN_ORIGIN;
+    return configuredOrigin() ?? resolveSharedLoginOrigin();
   }
 
   function effectiveDefaultEnabled(): boolean | undefined {
@@ -3523,15 +3644,49 @@ export interface SharedLoginBridgeHostOptions {
   vault: SharedLoginVault;
   storeBackend?: SharedLoginStoreBackend;
   allowedOrigins?: readonly string[];
+  allowedHtreeApps?: readonly string[];
+  hostOrigin?: string | null;
   win?: SharedLoginBridgeHostWindow;
 }
 
 export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOptions) {
+  const explicitAllowedOrigins = options.allowedOrigins !== undefined;
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS).map(normalizeOrigin),
   );
+  const allowedHtreeApps = normalizeAllowedHtreeApps(options.allowedHtreeApps);
   const hostWindow: SharedLoginBridgeHostWindow | null = options.win
     ?? (typeof window !== 'undefined' ? (window as unknown as SharedLoginBridgeHostWindow) : null);
+
+  function resolveCurrentHostOrigin(): string | null {
+    if (options.hostOrigin !== undefined) return options.hostOrigin;
+    return defaultWindowOrigin();
+  }
+
+  function isCallerOriginAllowed(rawOrigin: string): boolean {
+    let callerOrigin: string;
+    try {
+      callerOrigin = normalizeOrigin(rawOrigin);
+    } catch {
+      return false;
+    }
+    const localHost = parseLocalHtreeAppOrigin(resolveCurrentHostOrigin());
+    if (localHost) {
+      const localCaller = parseLocalHtreeAppOrigin(callerOrigin);
+      if (
+        localCaller
+        && localCaller.protocol === localHost.protocol
+        && localCaller.npub === localHost.npub
+        && localCaller.port === localHost.port
+        && localCaller.app !== localHost.app
+        && allowedHtreeApps.has(localCaller.app)
+      ) {
+        return true;
+      }
+      return explicitAllowedOrigins ? allowedOrigins.has(callerOrigin) : false;
+    }
+    return allowedOrigins.has(callerOrigin);
+  }
 
   async function dispatchWithTransfer(
     request: SharedLoginBridgeRequest,
@@ -4015,7 +4170,7 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
     // Must be embedded in a parent frame, and message must come from exact parent window & exact allowed origin.
     if (hostWindow.parent === hostWindow) return;
     if (event.source !== hostWindow.parent) return;
-    if (!allowedOrigins.has(event.origin)) return;
+    if (!isCallerOriginAllowed(event.origin)) return;
 
     const data = event.data as Partial<SharedLoginBridgeRequest> | null;
     if (!data || typeof data !== 'object' || data.protocol !== SHARED_LOGIN_PROTOCOL) return;
