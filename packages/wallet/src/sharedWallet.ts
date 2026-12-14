@@ -1,6 +1,7 @@
 export const SHARED_WALLET_PROTOCOL = 'iris-wallet-v1' as const;
 export const DEFAULT_SHARED_WALLET_ORIGIN = 'https://wallet.iris.to';
 export const DEFAULT_SHARED_WALLET_BRIDGE_PATH = '/bridge';
+export const DEFAULT_SHARED_WALLET_EMBED_PATH = '/embed';
 export const DEFAULT_SHARED_WALLET_ID = 'default';
 
 export const DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS = [
@@ -286,6 +287,24 @@ export function getSharedWalletBackupUrl(
   origin: string = DEFAULT_SHARED_WALLET_ORIGIN,
 ): string {
   return getSharedWalletUrl({ origin, walletId, hash: 'backup' });
+}
+
+export function getSharedWalletEmbedUrl(options: {
+  origin?: string;
+  embedPath?: string;
+  walletId?: string;
+  theme?: 'dark' | 'light';
+} = {}): string {
+  const origin = normalizeSharedWalletOrigin(options.origin ?? DEFAULT_SHARED_WALLET_ORIGIN);
+  const url = new URL(options.embedPath ?? DEFAULT_SHARED_WALLET_EMBED_PATH, origin);
+  const walletId = normalizeSharedWalletId(options.walletId);
+  if (walletId && walletId !== DEFAULT_SHARED_WALLET_ID) {
+    url.searchParams.set('wallet', walletId);
+  }
+  if (options.theme === 'dark' || options.theme === 'light') {
+    url.searchParams.set('theme', options.theme);
+  }
+  return url.toString();
 }
 
 export function parseSharedWalletParam(href: string): boolean | null {
@@ -2094,6 +2113,7 @@ export function createSharedWalletBridgeHost(
 export interface SharedWalletAppHelperOptions {
   origin?: string;
   bridgePath?: string;
+  embedPath?: string;
   allowedOrigins?: readonly string[];
   defaultEnabled?: boolean;
   storage?: SharedWalletStorage | null;
@@ -2110,6 +2130,7 @@ export interface SharedWalletAppHelper {
   getClient(): SharedWalletClient;
   getManageUrl(walletId?: string): string;
   getBackupUrl(walletId?: string): string;
+  getEmbedUrl(options?: { walletId?: string; theme?: 'dark' | 'light' }): string;
   destroy(): void;
 }
 
@@ -2169,6 +2190,14 @@ export function createSharedWalletAppHelper(
         walletId ?? readSharedWalletSelection(storage),
         origin,
       );
+    },
+    getEmbedUrl(embedOptions = {}) {
+      return getSharedWalletEmbedUrl({
+        origin,
+        embedPath: options.embedPath,
+        walletId: embedOptions.walletId ?? readSharedWalletSelection(storage),
+        theme: embedOptions.theme,
+      });
     },
     destroy() {
       client?.destroy();

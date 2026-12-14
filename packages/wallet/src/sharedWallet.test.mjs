@@ -12,6 +12,7 @@ import {
   createSharedWalletClient,
   createSharedWalletPortClient,
   getSharedWalletBackupUrl,
+  getSharedWalletEmbedUrl,
   getSharedWalletUrl,
   isDefaultSharedWalletOrigin,
   isSharedWalletEnabled,
@@ -324,10 +325,13 @@ test('selection persistence and wallet.iris.to deep-link URLs', () => {
   assert.equal(getSharedWalletUrl({ walletId: 'default' }), 'https://wallet.iris.to/');
   assert.equal(getSharedWalletUrl({ walletId: 'routing-pocket' }), 'https://wallet.iris.to/?wallet=routing-pocket');
   assert.equal(getSharedWalletBackupUrl('routing-pocket'), 'https://wallet.iris.to/?wallet=routing-pocket#backup');
+  assert.equal(getSharedWalletEmbedUrl({ walletId: 'default', theme: 'dark' }), 'https://wallet.iris.to/embed?theme=dark');
+  assert.equal(getSharedWalletEmbedUrl({ walletId: 'routing-pocket', theme: 'light' }), 'https://wallet.iris.to/embed?wallet=routing-pocket&theme=light');
 
   const helper = createSharedWalletAppHelper({ storage });
   assert.equal(helper.getSelectedWalletId(), 'routing-pocket');
   assert.equal(helper.getBackupUrl(), 'https://wallet.iris.to/?wallet=routing-pocket#backup');
+  assert.equal(helper.getEmbedUrl({ theme: 'dark' }), 'https://wallet.iris.to/embed?wallet=routing-pocket&theme=dark');
   helper.destroy();
 });
 
