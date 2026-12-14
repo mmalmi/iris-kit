@@ -44,6 +44,7 @@ test('/bridge sets explicit pilot frame-ancestors, COEP require-corp, CORP cross
   assert.ok(!ancestors?.includes('https://worlds.iris.to'));
   assert.ok(ancestors?.includes('https://games.iris.to'));
   assert.ok(ancestors?.includes('https://torrents.iris.to'));
+  assert.ok(ancestors?.includes('https://wallet.iris.to'));
   assert.ok(!ancestors?.some((origin) => origin.includes('*') || origin.includes('pages.dev')));
   assert.deepEqual(
     ancestors,

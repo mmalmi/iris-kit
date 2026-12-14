@@ -34,6 +34,7 @@ export const DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS = [
   'https://drive.iris.to',
   'https://games.iris.to',
   'https://torrents.iris.to',
+  'https://wallet.iris.to',
 ] as const;
 
 export const IRIS_LOGIN_QUERY_PARAM = 'irisLogin';
