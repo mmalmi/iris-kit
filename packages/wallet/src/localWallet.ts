@@ -343,7 +343,7 @@ let cachedDefaultDeps: Promise<LocalCashuRuntimeDeps> | null = null;
 
 async function loadDefaultCocoDeps(): Promise<LocalCashuRuntimeDeps> {
   if (cachedDefaultDeps) return cachedDefaultDeps;
-  cachedDefaultDeps = (async () => {
+  cachedDefaultDeps = (async (): Promise<LocalCashuRuntimeDeps> => {
     const [cocoCore, cocoIdb, bip39, english] = await Promise.all([
       import('@cashu/coco-core'),
       import('@cashu/coco-indexeddb'),
@@ -352,14 +352,18 @@ async function loadDefaultCocoDeps(): Promise<LocalCashuRuntimeDeps> {
     ]);
     const wordlist = english.wordlist;
     return {
-      initializeCoco: (opts) => cocoCore.initializeCoco(opts as never) as unknown as Promise<CocoManagerLike>,
-      createRepository: async (dbName) => {
+      initializeCoco: (opts: {
+        repo: unknown;
+        seedGetter: () => Promise<Uint8Array>;
+        subscriptions?: { slowPollingIntervalMs?: number; fastPollingIntervalMs?: number };
+      }) => cocoCore.initializeCoco(opts as never) as unknown as Promise<CocoManagerLike>,
+      createRepository: async (dbName: string) => {
         const repo = new cocoIdb.IndexedDbRepositories({ name: dbName });
         await repo.init();
         return repo as unknown as { init(): Promise<void>; db?: { close?: () => void } };
       },
       Amount: cocoCore.Amount as unknown as LocalCashuRuntimeDeps['Amount'],
-      getTokenMetadata: (token) => (
+      getTokenMetadata: (token: string) => (
         cocoCore.getTokenMetadata(token) as unknown as ReturnType<LocalCashuRuntimeDeps['getTokenMetadata']>
       ),
       generateMnemonic: () => {
@@ -369,7 +373,7 @@ async function loadDefaultCocoDeps(): Promise<LocalCashuRuntimeDeps> {
           seed: new Uint8Array(bip39.mnemonicToSeedSync(mnemonic)),
         };
       },
-      parseSecret: (raw) => {
+      parseSecret: (raw: string) => {
         const trimmed = raw.trim().replace(/\s+/g, ' ');
         const lowered = trimmed.toLowerCase();
         if (/^[0-9a-f]{128}$/.test(lowered)) {
