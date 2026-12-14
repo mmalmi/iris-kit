@@ -58,11 +58,46 @@ export interface TransportUsageStore extends Readable<TransportUsageState> {
   clearLifetime(): void;
   syncBlossomBandwidth(stats: WorkerBlossomBandwidthStats): void;
   syncRelayBandwidth(stats: RelayBandwidthState): void;
-  syncPeers(peers: readonly PeerUsageSample[]): void;
+  syncPeers(peers: readonly PeerUsageSample[], updatedAt?: number): void;
 }
 
 export interface CreateTransportUsageStoreOptions extends TransportUsageLedgerOptions {
   storage?: TransportUsageStorageLike | null;
+}
+
+interface SyncedPeerSample {
+  transport: TransportKind;
+  bytesSent: number;
+  bytesReceived: number;
+  syncedAt: number;
+}
+
+const MAX_CACHED_SYNCED_PEERS = 1024;
+
+function normalizeBytes(value: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function transportUsageMapsEqual(a: TransportUsageMap, b: TransportUsageMap): boolean {
+  for (const transport of TRANSPORT_KINDS) {
+    const left = a[transport];
+    const right = b[transport];
+    if (
+      left.bytesSent !== right.bytesSent
+      || left.bytesReceived !== right.bytesReceived
+      || left.updatedAt !== right.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function transportUsageStatesEqual(a: TransportUsageState, b: TransportUsageState): boolean {
+  return transportUsageMapsEqual(a.session, b.session)
+    && transportUsageMapsEqual(a.lifetime, b.lifetime);
 }
 
 function isStorageLike(value: unknown): value is TransportUsageStorageLike {
@@ -91,14 +126,20 @@ export function createTransportUsageStore(
     };
   }
 
+  const refreshIntervalMs = ledgerOptions.sourceRefreshIntervalMs ?? DEFAULT_SOURCE_REFRESH_INTERVAL_MS;
   const ledger = new TransportUsageLedger(storage, ledgerOptions);
-  const { subscribe, set } = writable<TransportUsageState>(ledger.snapshot());
+  let publishedState = ledger.snapshot();
+  const { subscribe, set } = writable<TransportUsageState>(publishedState);
+  const lastSyncedPeers = new Map<string, SyncedPeerSample>();
 
   let published = ledger.revision;
   function publish(): void {
     if (ledger.revision === published) return;
     published = ledger.revision;
-    set(ledger.snapshot());
+    const nextState = ledger.snapshot();
+    if (transportUsageStatesEqual(publishedState, nextState)) return;
+    publishedState = nextState;
+    set(nextState);
   }
 
   return {
@@ -107,6 +148,7 @@ export function createTransportUsageStore(
       return ledger.snapshot();
     },
     clearLifetime(): void {
+      lastSyncedPeers.clear();
       ledger.clearLifetime();
       publish();
     },
@@ -114,8 +156,8 @@ export function createTransportUsageStore(
       if (ledger.recordSources([{
         sourceKey: 'blossom:total',
         transport: 'blossom',
-        bytesSent: stats.totalBytesSent,
-        bytesReceived: stats.totalBytesReceived,
+        bytesSent: normalizeBytes(stats.totalBytesSent),
+        bytesReceived: normalizeBytes(stats.totalBytesReceived),
       }], stats.updatedAt || Date.now())) {
         publish();
       }
@@ -126,27 +168,61 @@ export function createTransportUsageStore(
         ? stats.relays.map((relay) => ({
             sourceKey: `relay:${relay.url}`,
             transport: 'relay' as const,
-            bytesSent: relay.bytesSent,
-            bytesReceived: relay.bytesReceived,
+            bytesSent: normalizeBytes(relay.bytesSent),
+            bytesReceived: normalizeBytes(relay.bytesReceived),
           }))
         : [{
             sourceKey: 'relay:aggregate',
             transport: 'relay' as const,
-            bytesSent: stats.totalBytesSent,
-            bytesReceived: stats.totalBytesReceived,
+            bytesSent: normalizeBytes(stats.totalBytesSent),
+            bytesReceived: normalizeBytes(stats.totalBytesReceived),
           }];
       if (ledger.recordSources(entries, updatedAt)) {
         publish();
       }
     },
-    syncPeers(peers: readonly PeerUsageSample[]): void {
+    syncPeers(peers: readonly PeerUsageSample[], updatedAt = Date.now()): void {
       if (peers.length === 0) return;
-      if (ledger.recordSources(peers.map((peer) => ({
-        sourceKey: `peer:${peer.id}`,
-        transport: classifyPeerTransport(peer.transport),
-        bytesSent: peer.bytesSent,
-        bytesReceived: peer.bytesReceived,
-      })), Date.now())) {
+
+      let entries: TransportUsageSourceEntry[] | null = null;
+      for (let i = 0; i < peers.length; i++) {
+        const peer = peers[i];
+        const transport = classifyPeerTransport(peer.transport);
+        const bytesSent = normalizeBytes(peer.bytesSent);
+        const bytesReceived = normalizeBytes(peer.bytesReceived);
+        const prev = lastSyncedPeers.get(peer.id);
+        if (
+          prev
+          && prev.transport === transport
+          && prev.bytesSent === bytesSent
+          && prev.bytesReceived === bytesReceived
+          && updatedAt - prev.syncedAt < refreshIntervalMs
+        ) {
+          continue;
+        }
+        if (!entries) entries = [];
+        entries.push({
+          sourceKey: `peer:${peer.id}`,
+          transport,
+          bytesSent,
+          bytesReceived,
+        });
+        lastSyncedPeers.set(peer.id, {
+          transport,
+          bytesSent,
+          bytesReceived,
+          syncedAt: updatedAt,
+        });
+      }
+      if (!entries) return;
+
+      while (lastSyncedPeers.size > MAX_CACHED_SYNCED_PEERS) {
+        const oldestKey = lastSyncedPeers.keys().next().value;
+        if (oldestKey === undefined) break;
+        lastSyncedPeers.delete(oldestKey);
+      }
+
+      if (ledger.recordSources(entries, updatedAt)) {
         publish();
       }
     },

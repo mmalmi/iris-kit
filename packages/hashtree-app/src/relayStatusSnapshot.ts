@@ -61,6 +61,126 @@ function sortRelayInfos(relays: RelayInfo[]): RelayInfo[] {
   });
 }
 
+export type ConnectivityStatus = 'connected' | 'connecting' | 'disconnected';
+
+export interface ConnectivityStateInput {
+  connectedRelays: number;
+  configuredRelays: number;
+  connectedPeers?: number;
+  followsPeers?: number;
+  p2pEnabled?: boolean;
+  online?: boolean;
+}
+
+export interface ConnectivityStateSummary {
+  status: ConnectivityStatus;
+  label: string;
+  totalConnections: number;
+  connectedRelays: number;
+  configuredRelays: number;
+  connectedPeers: number;
+  followsPeers: number;
+}
+
+function normalizeCount(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+export function summarizeConnectivityState(input: ConnectivityStateInput): ConnectivityStateSummary {
+  const connectedRelays = normalizeCount(input.connectedRelays);
+  const configuredRelays = normalizeCount(input.configuredRelays);
+  const connectedPeers = normalizeCount(input.connectedPeers);
+  const followsPeers = Math.min(connectedPeers, normalizeCount(input.followsPeers));
+  const totalConnections = connectedRelays + connectedPeers;
+
+  if (input.online === false) {
+    return {
+      status: 'disconnected',
+      label: 'Offline',
+      totalConnections,
+      connectedRelays,
+      configuredRelays,
+      connectedPeers,
+      followsPeers,
+    };
+  }
+
+  if (connectedPeers > 0) {
+    const otherPeers = connectedPeers - followsPeers;
+    const peerLabel = followsPeers > 0
+      ? otherPeers > 0
+        ? `${pluralize(followsPeers, 'follow')}, ${otherPeers} other`
+        : pluralize(followsPeers, 'follow')
+      : pluralize(connectedPeers, 'peer');
+    const label = connectedRelays > 0
+      ? `${peerLabel}, ${pluralize(connectedRelays, 'relay')}`
+      : configuredRelays === 0
+        ? `${peerLabel} (P2P)`
+        : `${peerLabel}, 0 relays`;
+
+    return {
+      status: 'connected',
+      label,
+      totalConnections,
+      connectedRelays,
+      configuredRelays,
+      connectedPeers,
+      followsPeers,
+    };
+  }
+
+  if (connectedRelays > 0) {
+    return {
+      status: 'connected',
+      label: `${pluralize(connectedRelays, 'relay')}, no peers`,
+      totalConnections,
+      connectedRelays,
+      configuredRelays,
+      connectedPeers,
+      followsPeers,
+    };
+  }
+
+  if (configuredRelays > 0) {
+    return {
+      status: 'connecting',
+      label: `Connecting to ${pluralize(configuredRelays, 'relay')}`,
+      totalConnections,
+      connectedRelays,
+      configuredRelays,
+      connectedPeers,
+      followsPeers,
+    };
+  }
+
+  if (input.p2pEnabled) {
+    return {
+      status: 'connecting',
+      label: 'Connecting to peers',
+      totalConnections,
+      connectedRelays,
+      configuredRelays,
+      connectedPeers,
+      followsPeers,
+    };
+  }
+
+  return {
+    status: 'disconnected',
+    label: 'No relays configured',
+    totalConnections,
+    connectedRelays,
+    configuredRelays,
+    connectedPeers,
+    followsPeers,
+  };
+}
+
 export function buildRelayStatusSnapshot(
   configuredRelays: string[],
   stats: RelayConnectionStat[],

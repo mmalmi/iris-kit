@@ -19,7 +19,9 @@ import {
 import { createSwFileBridge } from './swFileBridge.ts';
 import {
   TransportUsageLedger,
+  createTransportUsageStore,
   getTransportUsageTotals,
+  transportUsageStatesEqual,
 } from './transportUsage.ts';
 import { getQueryParamsFromHash, matchRoute } from './router.ts';
 
@@ -286,6 +288,89 @@ test('TransportUsageLedger supports custom storageKey, batched writes, and skips
   assert.equal(idleWrites, 1);
   assert.equal(idleLedger.snapshot().session.webrtc.bytesSent, 50);
   assert.equal(idleLedger.snapshot().lifetime.webrtc.bytesReceived, 75);
+});
+
+test('createTransportUsageStore skips redundant notifications on idle peer snapshots and retention refreshes', () => {
+  const backing = new Map();
+  let writes = 0;
+  const storage = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => {
+      writes += 1;
+      backing.set(k, v);
+    },
+    removeItem: (k) => backing.delete(k),
+  };
+
+  const store = createTransportUsageStore({
+    storage,
+    storageKey: 'test-store:transport-usage:v1',
+    sourceRefreshIntervalMs: 1000,
+  });
+
+  const notifications = [];
+  const unsubscribe = store.subscribe((state) => {
+    notifications.push(state);
+  });
+  // Initial Svelte subscribe invocation.
+  assert.equal(notifications.length, 1);
+
+  // Unseen zero-byte idle peers must not notify subscribers.
+  store.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 0, bytesReceived: 0 }], 100);
+  assert.equal(notifications.length, 1);
+
+  // Repeated identical peer snapshot skips storage writes and notifications.
+  const writesAfterIdle = writes;
+  store.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 0, bytesReceived: 0 }], 200);
+  assert.equal(writes, writesAfterIdle);
+  assert.equal(notifications.length, 1);
+
+  // Non-zero transfer notifies once and updates both session and lifetime.
+  store.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 120, bytesReceived: 340 }], 300);
+  assert.equal(notifications.length, 2);
+  assert.equal(store.getState().session.webrtc.bytesSent, 120);
+  assert.equal(store.getState().lifetime.webrtc.bytesReceived, 340);
+
+  // Unchanged non-zero snapshot within refresh interval does not write or notify.
+  const writesAfterTransfer = writes;
+  store.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 120, bytesReceived: 340 }], 500);
+  assert.equal(writes, writesAfterTransfer);
+  assert.equal(notifications.length, 2);
+
+  // Retention refresh after interval refreshes storage without notifying subscribers (0 delta).
+  store.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 120, bytesReceived: 340 }], 1400);
+  assert.equal(writes, writesAfterTransfer + 1);
+  assert.equal(notifications.length, 2);
+
+  // Reloading a second store from persisted storage with unchanged peer stats does not notify.
+  const reloaded = createTransportUsageStore({
+    storage,
+    storageKey: 'test-store:transport-usage:v1',
+    sourceRefreshIntervalMs: 1000,
+  });
+  let reloadedNotifies = 0;
+  const unsubReloaded = reloaded.subscribe(() => {
+    reloadedNotifies += 1;
+  });
+  assert.equal(reloadedNotifies, 1);
+  reloaded.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 120, bytesReceived: 340 }], 1500);
+  assert.equal(reloadedNotifies, 1);
+  assert.equal(transportUsageStatesEqual(reloaded.getState(), reloaded.getState()), true);
+  unsubReloaded();
+
+  // clearLifetime resets state and notifies once; repeating clearLifetime while already zero does not re-notify.
+  store.clearLifetime();
+  assert.equal(notifications.length, 3);
+  assert.equal(store.getState().lifetime.webrtc.bytesSent, 0);
+  store.clearLifetime();
+  assert.equal(notifications.length, 3);
+
+  // After clearLifetime, syncing the same peer bytes again is treated as fresh and notifies.
+  store.syncPeers([{ id: 'peer-a', transport: 'webrtc', bytesSent: 120, bytesReceived: 340 }], 1600);
+  assert.equal(notifications.length, 4);
+  assert.equal(store.getState().lifetime.webrtc.bytesSent, 120);
+
+  unsubscribe();
 });
 
 test('router helpers match params, optional segments, wildcards, and hash query strings', () => {

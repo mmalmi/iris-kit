@@ -5,7 +5,7 @@ import { getFileIcon } from './fileIcon.ts';
 import { filterByGitignore, parseGitignore } from './gitignore.ts';
 import { findPlayableMediaEntry, sniffPlayableMediaExtension } from './playableMedia.ts';
 import { resolvePublishLabels } from './publishLabels.ts';
-import { buildRelayStatusSnapshot } from './relayStatusSnapshot.ts';
+import { buildRelayStatusSnapshot, summarizeConnectivityState } from './relayStatusSnapshot.ts';
 
 test('public relay defaults prioritize Ditto and preserve the existing relay order across consumers', () => {
   const expected = [
@@ -95,6 +95,139 @@ test('relay snapshot merges configured and discovered relays', () => {
   assert.equal(snapshot.relayStatuses.get('wss://backup.example'), 'disconnected');
   assert.deepEqual(snapshot.discoveredRelays, [{ url: 'wss://other.example', status: 'disconnected' }]);
   assert.equal(snapshot.transportRelays.length, 3);
+});
+
+test('summarizeConnectivityState reports connected for relay-free P2P peers and handles connecting/offline states', () => {
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 0, connectedPeers: 2 }),
+    {
+      status: 'connected',
+      label: '2 peers (P2P)',
+      totalConnections: 2,
+      connectedRelays: 0,
+      configuredRelays: 0,
+      connectedPeers: 2,
+      followsPeers: 0,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 0, connectedPeers: 3, followsPeers: 1 }),
+    {
+      status: 'connected',
+      label: '1 follow, 2 other (P2P)',
+      totalConnections: 3,
+      connectedRelays: 0,
+      configuredRelays: 0,
+      connectedPeers: 3,
+      followsPeers: 1,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 2, connectedPeers: 1, followsPeers: 5 }),
+    {
+      status: 'connected',
+      label: '1 follow, 0 relays',
+      totalConnections: 1,
+      connectedRelays: 0,
+      configuredRelays: 2,
+      connectedPeers: 1,
+      followsPeers: 1,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 2, configuredRelays: 3, connectedPeers: 1 }),
+    {
+      status: 'connected',
+      label: '1 peer, 2 relays',
+      totalConnections: 3,
+      connectedRelays: 2,
+      configuredRelays: 3,
+      connectedPeers: 1,
+      followsPeers: 0,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 1, configuredRelays: 3, connectedPeers: 0 }),
+    {
+      status: 'connected',
+      label: '1 relay, no peers',
+      totalConnections: 1,
+      connectedRelays: 1,
+      configuredRelays: 3,
+      connectedPeers: 0,
+      followsPeers: 0,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 3, connectedPeers: 0 }),
+    {
+      status: 'connecting',
+      label: 'Connecting to 3 relays',
+      totalConnections: 0,
+      connectedRelays: 0,
+      configuredRelays: 3,
+      connectedPeers: 0,
+      followsPeers: 0,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 0, connectedPeers: 0, p2pEnabled: true }),
+    {
+      status: 'connecting',
+      label: 'Connecting to peers',
+      totalConnections: 0,
+      connectedRelays: 0,
+      configuredRelays: 0,
+      connectedPeers: 0,
+      followsPeers: 0,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 0, connectedPeers: 0 }),
+    {
+      status: 'disconnected',
+      label: 'No relays configured',
+      totalConnections: 0,
+      connectedRelays: 0,
+      configuredRelays: 0,
+      connectedPeers: 0,
+      followsPeers: 0,
+    },
+  );
+
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: 0, configuredRelays: 2, connectedPeers: 0, online: false }),
+    {
+      status: 'disconnected',
+      label: 'Offline',
+      totalConnections: 0,
+      connectedRelays: 0,
+      configuredRelays: 2,
+      connectedPeers: 0,
+      followsPeers: 0,
+    },
+  );
+
+  // Clamps negative and non-finite inputs safely.
+  assert.deepEqual(
+    summarizeConnectivityState({ connectedRelays: -1, configuredRelays: Number.NaN, connectedPeers: -2 }),
+    {
+      status: 'disconnected',
+      label: 'No relays configured',
+      totalConnections: 0,
+      connectedRelays: 0,
+      configuredRelays: 0,
+      connectedPeers: 0,
+      followsPeers: 0,
+    },
+  );
 });
 
 test('playableMedia prefers ranked video filenames, breaks ties consistently, and sniffs containers', () => {

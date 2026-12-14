@@ -9,9 +9,25 @@ export interface EventSigner {
   signEvent(event: EventTemplate): Event | Promise<Event>;
 }
 
+export interface HistorySourceStatus {
+  id: string;
+  complete: boolean;
+  error?: string;
+}
+
 export interface HistoryStatus {
   complete: boolean;
   reason: string;
+  sources?: readonly HistorySourceStatus[];
+}
+
+export interface FetchEventOptions {
+  timeoutMs?: number;
+  allowIncomplete?: boolean;
+}
+
+export interface FetchEventsOptions extends FetchEventOptions {
+  maxEvents?: number;
 }
 
 /** The worker or native adapter owns networking, storage and publication retries. */
@@ -28,6 +44,49 @@ type EventHandlers = {
 };
 
 const DEFAULT_MAX_COLLECTED_EVENTS = 50_000;
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+
+function isRelaySourceId(id: string): boolean {
+  return /^wss?:\/\//i.test(id);
+}
+
+/**
+ * True when history finished cleanly across all participating sources, including
+ * non-relay best-effort sources (such as FIPS P2P pubsub) that report
+ * `complete: false` without errors.
+ */
+export function isBestEffortHistoryComplete(status: HistoryStatus): boolean {
+  if (status.complete) return true;
+  if (status.reason === 'unavailable' || status.reason === 'closed') return false;
+  if (!Array.isArray(status.sources) || status.sources.length === 0) return false;
+  return status.sources.every(
+    source => source.complete || (source.error === undefined && !isRelaySourceId(source.id)),
+  );
+}
+
+function normalizeFetchOptions(timeoutMsOrOptions?: number | FetchEventsOptions): {
+  timeoutMs: number;
+  allowIncomplete?: boolean;
+  maxEvents: number;
+} {
+  if (typeof timeoutMsOrOptions === 'number') {
+    return {
+      timeoutMs: timeoutMsOrOptions,
+      maxEvents: DEFAULT_MAX_COLLECTED_EVENTS,
+    };
+  }
+  return {
+    timeoutMs: timeoutMsOrOptions?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
+    allowIncomplete: timeoutMsOrOptions?.allowIncomplete,
+    maxEvents: timeoutMsOrOptions?.maxEvents ?? DEFAULT_MAX_COLLECTED_EVENTS,
+  };
+}
+
+function isAcceptedHistoryStatus(status: HistoryStatus, allowIncomplete?: boolean): boolean {
+  if (status.complete || allowIncomplete === true) return true;
+  if (allowIncomplete === false) return false;
+  return isBestEffortHistoryComplete(status);
+}
 
 /** A UI subscription survives backend replacement without opening another relay pool. */
 export class EventSubscription {
@@ -136,8 +195,12 @@ export class AppNostrClient {
     return subscription;
   }
 
-  async fetchEvents(filters: Filter | Filter[], timeoutMs = 10_000): Promise<Set<Event>> {
-    return this.collectEvents(filters, timeoutMs);
+  async fetchEvents(
+    filters: Filter | Filter[],
+    timeoutMsOrOptions: number | FetchEventsOptions = DEFAULT_FETCH_TIMEOUT_MS,
+  ): Promise<Set<Event>> {
+    const { timeoutMs, allowIncomplete, maxEvents } = normalizeFetchOptions(timeoutMsOrOptions);
+    return this.collectEvents(filters, timeoutMs, undefined, maxEvents, allowIncomplete);
   }
 
   private collectEvents(
@@ -145,13 +208,14 @@ export class AppNostrClient {
     timeoutMs: number,
     exactId?: string,
     maxEvents = DEFAULT_MAX_COLLECTED_EVENTS,
+    allowIncomplete?: boolean,
   ): Promise<Set<Event>> {
     return new Promise((resolve, reject) => {
       const events = new Map<string, Event>();
       const subscription = this.subscribe(filters, { closeAfterHistory: true });
       const timer = setTimeout(() => {
         subscription.stop();
-        if (events.size > 0) resolve(new Set(events.values()));
+        if (events.size > 0 || allowIncomplete === true) resolve(new Set(events.values()));
         else reject(new Error('Event history is incomplete; try again when connected.'));
       }, timeoutMs);
       subscription.on('event', event => {
@@ -166,13 +230,20 @@ export class AppNostrClient {
       });
       subscription.on('history', status => {
         clearTimeout(timer);
-        if (status.complete || events.size > 0) resolve(new Set(events.values()));
-        else reject(new Error(`Event history is incomplete (${status.reason}).`));
+        if (isAcceptedHistoryStatus(status, allowIncomplete) || events.size > 0) {
+          resolve(new Set(events.values()));
+        } else {
+          reject(new Error(`Event history is incomplete (${status.reason}).`));
+        }
       });
     });
   }
 
-  async fetchEvent(idOrFilter: string | Filter): Promise<Event | null> {
+  async fetchEvent(
+    idOrFilter: string | Filter,
+    timeoutMsOrOptions: number | FetchEventOptions = DEFAULT_FETCH_TIMEOUT_MS,
+  ): Promise<Event | null> {
+    const { timeoutMs, allowIncomplete } = normalizeFetchOptions(timeoutMsOrOptions);
     const filter = typeof idOrFilter === 'string' ? { ids: [idOrFilter] } : idOrFilter;
     const id = filter.ids?.length === 1 ? filter.ids[0] : undefined;
     // A verified full ID identifies one immutable event; further history cannot replace it.
@@ -182,9 +253,9 @@ export class AppNostrClient {
       const subscription = this.subscribe(filter, { closeAfterHistory: true });
       const timer = setTimeout(() => {
         subscription.stop();
-        if (best) resolve(best);
+        if (best || allowIncomplete === true) resolve(best);
         else reject(new Error('Event history is incomplete; try again when connected.'));
-      }, 10_000);
+      }, timeoutMs);
       subscription.on('event', event => {
         if (
           !best
@@ -201,7 +272,7 @@ export class AppNostrClient {
       });
       subscription.on('history', status => {
         clearTimeout(timer);
-        if (status.complete || best) resolve(best);
+        if (isAcceptedHistoryStatus(status, allowIncomplete) || best) resolve(best);
         else reject(new Error(`Event history is incomplete (${status.reason}).`));
       });
     });

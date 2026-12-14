@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AppNostrClient } from './nostr.ts';
+import { AppNostrClient, isBestEffortHistoryComplete } from './nostr.ts';
 
 function backend() {
   const subscriptions = new Map();
@@ -111,4 +111,159 @@ test('prefix and replaceable lookups retain complete-history newest-event select
     assert.equal(await pending, newest);
     assert.equal(source.subscriptions.size, 0);
   }
+});
+
+test('relay-free best-effort P2P history settles cleanly without errors while preserving relay/error rejections', async () => {
+  assert.equal(isBestEffortHistoryComplete({ complete: true, reason: 'eose' }), true);
+  assert.equal(isBestEffortHistoryComplete({ complete: false, reason: 'timeout' }), false);
+  assert.equal(isBestEffortHistoryComplete({ complete: false, reason: 'unavailable', sources: [] }), false);
+  assert.equal(
+    isBestEffortHistoryComplete({
+      complete: false,
+      reason: 'timeout',
+      sources: [{ id: 'fips', complete: false }],
+    }),
+    true,
+  );
+  assert.equal(
+    isBestEffortHistoryComplete({
+      complete: false,
+      reason: 'timeout',
+      sources: [
+        { id: 'wss://relay.ditto.pub/', complete: true },
+        { id: 'fips', complete: false },
+      ],
+    }),
+    true,
+  );
+  assert.equal(
+    isBestEffortHistoryComplete({
+      complete: false,
+      reason: 'timeout',
+      sources: [{ id: 'wss://relay.example/', complete: false }],
+    }),
+    false,
+  );
+  assert.equal(
+    isBestEffortHistoryComplete({
+      complete: false,
+      reason: 'timeout',
+      sources: [{ id: 'wss://relay.example/', complete: false, error: '' }],
+    }),
+    false,
+  );
+  assert.equal(
+    isBestEffortHistoryComplete({
+      complete: false,
+      reason: 'timeout',
+      sources: [{ id: 'fips', complete: false, error: 'FIPS pubsub query deadline exceeded' }],
+    }),
+    false,
+  );
+  assert.equal(
+    isBestEffortHistoryComplete({
+      complete: false,
+      reason: 'closed',
+      sources: [{ id: 'fips', complete: false }],
+    }),
+    false,
+  );
+
+  // Relay-free FIPS P2P empty result resolves cleanly in fetchEvents and fetchEvent.
+  const client = new AppNostrClient();
+  const source = backend();
+  client.setBackend(source);
+
+  const eventsPending = client.fetchEvents({ kinds: [1], authors: ['b'.repeat(64)] });
+  await Promise.resolve();
+  [...source.subscriptions.values()][0].history({
+    complete: false,
+    reason: 'timeout',
+    sources: [{ id: 'fips', complete: false }],
+  });
+  assert.deepEqual([...await eventsPending], []);
+  assert.equal(source.subscriptions.size, 0);
+
+  const singlePending = client.fetchEvent({ kinds: [0], authors: ['b'.repeat(64)] });
+  await Promise.resolve();
+  [...source.subscriptions.values()][0].history({
+    complete: false,
+    reason: 'timeout',
+    sources: [{ id: 'fips', complete: false }],
+  });
+  assert.equal(await singlePending, null);
+  assert.equal(source.subscriptions.size, 0);
+
+  // Strict callers can opt out with allowIncomplete: false.
+  const strictPending = client.fetchEvents(
+    { kinds: [30078], authors: ['b'.repeat(64)] },
+    { allowIncomplete: false },
+  );
+  await Promise.resolve();
+  [...source.subscriptions.values()][0].history({
+    complete: false,
+    reason: 'timeout',
+    sources: [{ id: 'fips', complete: false }],
+  });
+  await assert.rejects(strictPending, /incomplete/);
+
+  // Relay errors and timeouts still reject by default.
+  for (const status of [
+    { complete: false, reason: 'unavailable', sources: [] },
+    {
+      complete: false,
+      reason: 'unavailable',
+      sources: [{ id: 'wss://relay.example/', complete: false, error: 'WebSocket closed' }],
+    },
+    {
+      complete: false,
+      reason: 'timeout',
+      sources: [{ id: 'wss://relay.example/', complete: false, error: 'Historical query is incomplete' }],
+    },
+    {
+      complete: false,
+      reason: 'timeout',
+      sources: [{ id: 'fips', complete: false, error: 'deadline exceeded' }],
+    },
+  ]) {
+    const failedEvents = client.fetchEvents({ kinds: [30078] });
+    await Promise.resolve();
+    [...source.subscriptions.values()][0].history(status);
+    await assert.rejects(failedEvents, /incomplete/);
+
+    const failedSingle = client.fetchEvent({ kinds: [0], authors: ['b'.repeat(64)] });
+    await Promise.resolve();
+    [...source.subscriptions.values()][0].history(status);
+    await assert.rejects(failedSingle, /incomplete/);
+  }
+});
+
+test('allowIncomplete resolves empty results on unavailable status and timeout in fetchEvents and fetchEvent', async () => {
+  const client = new AppNostrClient();
+  const source = backend();
+  client.setBackend(source);
+
+  const unavailableEvents = client.fetchEvents({ kinds: [1] }, { allowIncomplete: true });
+  await Promise.resolve();
+  [...source.subscriptions.values()][0].history({ complete: false, reason: 'unavailable', sources: [] });
+  assert.deepEqual([...await unavailableEvents], []);
+  assert.equal(source.subscriptions.size, 0);
+
+  const unavailableEvent = client.fetchEvent({ kinds: [0], authors: ['b'.repeat(64)] }, { allowIncomplete: true });
+  await Promise.resolve();
+  [...source.subscriptions.values()][0].history({ complete: false, reason: 'unavailable', sources: [] });
+  assert.equal(await unavailableEvent, null);
+  assert.equal(source.subscriptions.size, 0);
+
+  const timedOutEvents = await client.fetchEvents({ kinds: [1] }, { timeoutMs: 15, allowIncomplete: true });
+  assert.deepEqual([...timedOutEvents], []);
+  assert.equal(source.subscriptions.size, 0);
+
+  const timedOutEvent = await client.fetchEvent({ kinds: [0] }, { timeoutMs: 15, allowIncomplete: true });
+  assert.equal(timedOutEvent, null);
+  assert.equal(source.subscriptions.size, 0);
+
+  // Without allowIncomplete, client timeout still rejects.
+  await assert.rejects(client.fetchEvent({ kinds: [0] }, 15), /incomplete/);
+  assert.equal(source.subscriptions.size, 0);
 });
