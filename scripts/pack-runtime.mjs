@@ -7,6 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const destination = resolve(process.argv[2] ?? join(root, 'dist-runtime'));
 const runtimePackages = [
   { dir: 'identity', build: true },
+  { dir: 'wallet', build: true },
   { dir: 'profile-events', build: true },
   { dir: 'nostr-content', build: true },
   { dir: 'calls', build: true },

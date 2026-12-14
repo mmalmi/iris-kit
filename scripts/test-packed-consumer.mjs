@@ -17,6 +17,7 @@ function packedPackage(pattern) {
 }
 
 const identity = packedPackage(/^iris-identity-\d.*\.tgz$/);
+const wallet = packedPackage(/^iris-wallet-\d.*\.tgz$/);
 const profileEvents = packedPackage(/^iris-profile-events-\d.*\.tgz$/);
 const nostrContent = packedPackage(/^iris-nostr-content-\d.*\.tgz$/);
 const calls = packedPackage(/^iris-calls-\d.*\.tgz$/);
@@ -32,6 +33,7 @@ writeFileSync(
             type: "module",
             dependencies: {
                 "@iris/identity": `file:${identity}`,
+                "@iris/wallet": `file:${wallet}`,
                 "@iris/profile-events": `file:${profileEvents}`,
                 "@iris/nostr-content": `file:${nostrContent}`,
                 "@iris/calls": `file:${calls}`,
@@ -103,6 +105,13 @@ import {
     SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
     stripSharedLoginParamFromUrl,
 } from "@iris/identity/sharedLogin";
+import {
+    createSharedWalletAppHelper,
+    DEFAULT_SHARED_WALLET_ID,
+    getSharedWalletBackupUrl,
+    parseSharedWalletParam,
+    stripSharedWalletParamFromUrl,
+} from "@iris/wallet";
 import {
     extractEntryModuleSrc,
     installChunkRecovery,
@@ -215,6 +224,12 @@ const sharedHelper = createSharedLoginAppHelper({ defaultEnabled: false });
 if (typeof sharedHelper.removeAccount !== "function") {
     throw new Error("identity sharedLogin removeAccount missing");
 }
+if (parseSharedWalletParam("https://social.iris.to/?irisWallet=1") !== true
+    || stripSharedWalletParamFromUrl("https://social.iris.to/?a=1&irisWallet=0#wallet") !== "/?a=1#wallet"
+    || getSharedWalletBackupUrl(DEFAULT_SHARED_WALLET_ID) !== "https://wallet.iris.to/#backup"
+    || typeof createSharedWalletAppHelper !== "function") {
+    throw new Error("wallet sharedWallet TS mismatch");
+}
 const sampleHex = "a".repeat(64);
 const sampleNpub = encodeNpub(sampleHex);
 if (parseNostrProfileInput("@" + sampleNpub)?.pubkey !== sampleHex) {
@@ -286,6 +301,7 @@ writeFileSync(
 import { extractEntryModuleSrc } from "@iris/svelte-ui/chunkRecovery";
 import { normalizeHashtreeIndexRef } from "@iris/svelte-ui/hashtreeIndexSettings";
 import { createSharedLoginAppHelper, parseSharedLoginParam } from "@iris/identity/sharedLogin";
+import { createSharedWalletAppHelper, parseSharedWalletParam } from "@iris/wallet";
 import { createReleasePlan, isHashedAssetPath, stageDeployAssets } from "@iris/release-tools";
 import { ensureMissingHashedAsset404 } from "@iris/release-tools/assetRetention";
 import { resolveCloudflareEnvironment } from "@iris/release-tools/cloudflare";
@@ -331,6 +347,9 @@ if (typeof createReleasePlan !== "function" || typeof stageDeployAssets !== "fun
 }
 if (parseSharedLoginParam("https://video.iris.to/?irisLogin=0") !== false || typeof createSharedLoginAppHelper !== "function") {
     throw new Error("identity sharedLogin runtime mismatch");
+}
+if (parseSharedWalletParam("https://social.iris.to/?irisWallet=0") !== false || typeof createSharedWalletAppHelper !== "function") {
+    throw new Error("wallet sharedWallet runtime mismatch");
 }
 const runtimeNpub = encodeNpub("b".repeat(64));
 if (tokenizeNostrContent("@" + runtimeNpub)[0]?.type !== "mention" || !isValidBlurhash("LEHV6nWB2yk8pyo0adR*.7kCMdnj")) {
@@ -382,7 +401,7 @@ try {
         stdio: "inherit",
     });
     process.stdout.write(
-        `Packed NodeNext consumer passed: ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(calls)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
+        `Packed NodeNext consumer passed: ${basename(identity)}, ${basename(wallet)}, ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(calls)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
     );
     if (process.env.IRIS_KIT_KEEP_CONSUMER !== "1") rmSync(fixtureDir, { recursive: true, force: true });
 } catch (error) {
