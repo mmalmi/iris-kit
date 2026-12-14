@@ -79,11 +79,13 @@ export function parseDeployWorkerAssetsArgs(argv, defaults = {}, extraFlagHandle
 }
 
 export function buildWorkerAssetsConfig(appDir, options, configOptions = {}) {
+  const runWorkerFirst = configOptions.runWorkerFirst;
   const assets = {
     directory: path.relative(appDir, path.resolve(appDir, options.assets)),
     binding: 'ASSETS',
-    run_worker_first: true,
+    ...(runWorkerFirst ? { run_worker_first: runWorkerFirst } : {}),
     ...(configOptions.htmlHandling ? { html_handling: configOptions.htmlHandling } : {}),
+    ...(configOptions.notFoundHandling ? { not_found_handling: configOptions.notFoundHandling } : {}),
   };
 
   const config = {
@@ -129,7 +131,9 @@ function runProcess(command, args, cwd, env = process.env) {
 export async function deployWorkerAssets({
   appDir,
   options,
+  runWorkerFirst,
   htmlHandling,
+  notFoundHandling,
   includeAssetReleaseId = false,
   assetReleaseIdVar = 'IRIS_ASSET_RELEASE_ID',
   vars,
@@ -165,7 +169,7 @@ export async function deployWorkerAssets({
     const config = buildWorkerAssetsConfig(
       appDir,
       { ...resolvedOptions, assets: stageDir },
-      { htmlHandling, assetReleaseIdVar, vars, extendConfig },
+      { runWorkerFirst, htmlHandling, notFoundHandling, assetReleaseIdVar, vars, extendConfig },
     );
     await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
 

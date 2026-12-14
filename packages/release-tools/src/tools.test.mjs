@@ -73,9 +73,19 @@ test('deployWorkerAssets parses args, builds config, stages assets, and runs wra
     const releaseId = releaseIdForIndexHtml('<!doctype html>');
     assert.equal(releaseId.length, 16);
 
-    const cfg = buildWorkerAssetsConfig(tmp, { ...options, assetReleaseId: releaseId }, { htmlHandling: 'none' });
+    const cfg = buildWorkerAssetsConfig(tmp, { ...options, assetReleaseId: releaseId }, {
+      htmlHandling: 'none',
+      notFoundHandling: 'single-page-application',
+    });
+    assert.equal(cfg.assets.run_worker_first, undefined);
     assert.equal(cfg.assets.html_handling, 'none');
+    assert.equal(cfg.assets.not_found_handling, 'single-page-application');
     assert.equal(cfg.vars.IRIS_ASSET_RELEASE_ID, releaseId);
+
+    const scopedCfg = buildWorkerAssetsConfig(tmp, options, {
+      runWorkerFirst: ['/*', '!/assets/*'],
+    });
+    assert.deepEqual(scopedCfg.assets.run_worker_first, ['/*', '!/assets/*']);
 
     const calls = [];
     const result = await deployWorkerAssets({

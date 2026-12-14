@@ -71,7 +71,7 @@ async function main() {
       assets: {
         directory: path.relative(appDir, stageDir),
         binding: 'ASSETS',
-        run_worker_first: true,
+        run_worker_first: ['/', '/index.html', '/bridge', '/bridge.html'],
         html_handling: 'none',
       },
     };
