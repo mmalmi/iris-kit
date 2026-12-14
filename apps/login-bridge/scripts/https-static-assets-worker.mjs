@@ -18,6 +18,7 @@ const DEFAULT_ALLOWED_FRAME_ANCESTORS = [
   'https://iris.to',
   'https://drive.iris.to',
   'https://games.iris.to',
+  'https://torrents.iris.to',
 ];
 
 function forwardedScheme(request) {

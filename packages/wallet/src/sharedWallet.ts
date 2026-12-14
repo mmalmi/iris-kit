@@ -23,6 +23,7 @@ export const DEFAULT_SHARED_WALLET_ALLOWED_ORIGINS = [
   'https://iris.to',
   'https://drive.iris.to',
   'https://games.iris.to',
+  'https://torrents.iris.to',
 ] as const;
 
 export const IRIS_WALLET_QUERY_PARAM = 'irisWallet';
