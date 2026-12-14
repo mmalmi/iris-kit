@@ -11,10 +11,23 @@ import {
   type StoredSharedLoginNsecIdentity,
 } from '../../../packages/identity/src/sharedLogin.ts';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const COPY_FEEDBACK_MS = 1800;
+
+const ICON_PATHS = {
+  copy: 'M16 2H6a2 2 0 0 0-2 2v12h2V4h10V2zm3 4H10a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z',
+  check: 'M9.55 18 3.85 12.3l1.42-1.42 4.28 4.28 9.18-9.18 1.42 1.42z',
+  key: 'M12.65 10A6 6 0 1 0 7 18a6 6 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4z',
+  signIn: 'M11 7 9.6 8.4l2.6 2.6H2v2h10.2l-2.6 2.6L11 17l5-5-5-5zm9 12h-8v2h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2h-8v2h8v14z',
+  signOut: 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4V5z',
+  trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
+} as const;
+
+type IconName = keyof typeof ICON_PATHS;
+
 const vault = createBrowserSharedLoginVault();
 const listEl = document.getElementById('identities')!;
 const statusEl = document.getElementById('status')!;
-const signOutAllBtn = document.getElementById('sign-out-all') as HTMLButtonElement | null;
 const importForm = document.getElementById('import-form') as HTMLFormElement;
 const importNsecInput = document.getElementById('import-nsec') as HTMLInputElement;
 const importErrorEl = document.getElementById('import-error')!;
@@ -25,7 +38,59 @@ const remoteAuthEl = document.getElementById('remote-auth');
 const remoteErrorEl = document.getElementById('remote-error');
 const extensionConnectBtn = document.getElementById('extension-connect-btn') as HTMLButtonElement | null;
 
-const revealedPubkeys = new Set<string>();
+function createIcon(name: IconName): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', 'btn-icon');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('fill', 'currentColor');
+  path.setAttribute('d', ICON_PATHS[name]);
+  svg.append(path);
+  return svg;
+}
+
+function setButtonContent(button: HTMLButtonElement, icon: IconName, label: string): void {
+  const text = document.createElement('span');
+  text.textContent = label;
+  button.replaceChildren(createIcon(icon), text);
+}
+
+function createCopyButton(options: {
+  icon: IconName;
+  label: string;
+  copiedLabel?: string;
+  testId: string;
+  getValue: () => string;
+  onError: () => void;
+}): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn';
+  button.dataset.testid = options.testId;
+  setButtonContent(button, options.icon, options.label);
+
+  let resetTimer: number | null = null;
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(options.getValue());
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+      button.classList.add('btn-copied');
+      setButtonContent(button, 'check', options.copiedLabel ?? 'Copied');
+      setStatus('');
+      resetTimer = window.setTimeout(() => {
+        resetTimer = null;
+        if (!button.isConnected) return;
+        button.classList.remove('btn-copied');
+        setButtonContent(button, options.icon, options.label);
+      }, COPY_FEEDBACK_MS);
+    } catch {
+      options.onError();
+    }
+  });
+  return button;
+}
 
 function getLocalExtension(): LocalNip07Extension | null {
   const candidate = (window as unknown as { nostr?: Partial<LocalNip07Extension> }).nostr;
@@ -57,28 +122,10 @@ function setStatus(message: string): void {
   statusEl.textContent = message;
 }
 
-function hideAllSecrets(): void {
-  if (revealedPubkeys.size === 0) return;
-  revealedPubkeys.clear();
-  void render();
-}
-
-function downloadSecretKey(npub: string, nsec: string): void {
-  const url = URL.createObjectURL(new Blob([`${nsec}\n`], { type: 'text/plain' }));
-  try {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `iris-login-${npub.slice(0, 16)}.txt`;
-    link.click();
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-}
-
-function methodLabel(method: SharedLoginAccountMethod): string {
+function methodBadgeLabel(method: SharedLoginAccountMethod): string | null {
   if (method === 'nip46') return 'Remote signer';
-  if (method === 'extension') return 'Browser extension';
-  return 'Secret key';
+  if (method === 'extension') return 'Extension';
+  return null;
 }
 
 function formatRemoteRelays(identity: StoredSharedLoginNip46Identity): string {
@@ -107,7 +154,6 @@ function renderIdentityCard(
   const method = normalizeSharedLoginMethod(identity.method);
   const isHighlighted = Boolean(highlightedNpub && (highlightedNpub === npub || highlightedNpub === identity.pubkey));
   const isActive = activePubkey === identity.pubkey;
-  const isRevealed = method === 'nsec' && revealedPubkeys.has(identity.pubkey);
 
   const card = document.createElement('article');
   card.className = `identity-card${isHighlighted ? ' highlighted' : ''}`;
@@ -117,148 +163,116 @@ function renderIdentityCard(
 
   const top = document.createElement('div');
   top.className = 'identity-top';
+
   const titleWrap = document.createElement('div');
   titleWrap.className = 'identity-title-wrap';
+
   const title = document.createElement('div');
   title.className = 'identity-name';
-  title.textContent = identity.name || `Profile ${npub.slice(0, 12)}…`;
-  const methodBadge = document.createElement('span');
-  methodBadge.className = 'pill';
-  methodBadge.textContent = methodLabel(method);
-  titleWrap.append(title, methodBadge);
+  title.textContent = identity.name || 'Account';
+  titleWrap.append(title);
+
+  const methodLabel = methodBadgeLabel(method);
+  if (methodLabel) {
+    const methodBadge = document.createElement('span');
+    methodBadge.className = 'pill';
+    methodBadge.textContent = methodLabel;
+    titleWrap.append(methodBadge);
+  }
+
   if (isActive) {
     const activeBadge = document.createElement('span');
     activeBadge.className = 'pill pill-active';
-    activeBadge.textContent = 'Default';
+    activeBadge.textContent = 'Signed in';
     titleWrap.append(activeBadge);
   }
-  const meta = document.createElement('div');
-  meta.className = 'identity-meta';
-  const relaySuffix = method === 'nip46' ? formatRemoteRelays(identity as StoredSharedLoginNip46Identity) : '';
-  meta.textContent = relaySuffix
-    ? `${relaySuffix} · Added ${new Date(identity.createdAt).toLocaleString()}`
-    : `Created ${new Date(identity.createdAt).toLocaleString()}`;
-  top.append(titleWrap, meta);
 
-  const npubLine = document.createElement('div');
-  npubLine.className = 'mono';
-  npubLine.dataset.testid = 'shared-identity-npub';
-  npubLine.textContent = npub;
+  top.append(titleWrap);
+
+  if (method === 'nip46') {
+    const relayHost = formatRemoteRelays(identity as StoredSharedLoginNip46Identity);
+    if (relayHost) {
+      const meta = document.createElement('div');
+      meta.className = 'identity-meta';
+      meta.textContent = relayHost;
+      top.append(meta);
+    }
+  }
 
   const actions = document.createElement('div');
   actions.className = 'actions';
 
-  const copyNpubBtn = document.createElement('button');
-  copyNpubBtn.type = 'button';
-  copyNpubBtn.className = 'btn';
-  copyNpubBtn.textContent = 'Copy npub';
-  copyNpubBtn.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(npub);
-      setStatus('Copied public key (npub).');
-    } catch {
-      setStatus('Copy failed. Select the npub manually.');
-    }
-  });
-  actions.append(copyNpubBtn);
-
   if (!isActive) {
-    const activateBtn = document.createElement('button');
-    activateBtn.type = 'button';
-    activateBtn.className = 'btn';
-    activateBtn.dataset.testid = 'set-active-identity';
-    activateBtn.textContent = 'Use as default';
-    activateBtn.addEventListener('click', async () => {
+    const signInBtn = document.createElement('button');
+    signInBtn.type = 'button';
+    signInBtn.className = 'btn btn-primary';
+    signInBtn.dataset.testid = 'set-active-identity';
+    setButtonContent(signInBtn, 'signIn', 'Sign in');
+    signInBtn.addEventListener('click', async () => {
       await vault.setActiveAccount(identity.pubkey);
-      setStatus('Updated default identity for Iris apps.');
+      setStatus(identity.name ? `Signed in as ${identity.name}.` : 'Signed in.');
       await render();
     });
-    actions.append(activateBtn);
+    actions.append(signInBtn);
   }
 
+  const copyIdBtn = createCopyButton({
+    icon: 'copy',
+    label: 'Copy ID',
+    testId: 'copy-id',
+    getValue: () => npub,
+    onError: () => setStatus('Could not copy ID.'),
+  });
+  actions.append(copyIdBtn);
+
   if (method === 'nsec') {
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = isRevealed ? 'btn' : 'btn btn-primary';
-    toggleBtn.dataset.testid = isRevealed ? 'hide-secret-key' : 'reveal-secret-key';
-    toggleBtn.textContent = isRevealed ? 'Hide secret key' : 'Reveal secret key';
-    toggleBtn.addEventListener('click', () => {
-      if (revealedPubkeys.has(identity.pubkey)) {
-        revealedPubkeys.delete(identity.pubkey);
-      } else if (document.visibilityState !== 'hidden') {
-        revealedPubkeys.add(identity.pubkey);
-      }
-      void render();
+    const nsec = (identity as StoredSharedLoginNsecIdentity).nsec;
+    const copyKeyBtn = createCopyButton({
+      icon: 'key',
+      label: 'Copy secret key',
+      testId: 'copy-secret-key',
+      getValue: () => nsec,
+      onError: () => setStatus('Could not copy secret key.'),
     });
-    actions.append(toggleBtn);
+    actions.append(copyKeyBtn);
+  }
+
+  if (isActive) {
+    const signOutBtn = document.createElement('button');
+    signOutBtn.type = 'button';
+    signOutBtn.className = 'btn';
+    signOutBtn.dataset.testid = 'sign-out';
+    signOutBtn.title = 'Sign out of Iris apps without removing saved accounts';
+    setButtonContent(signOutBtn, 'signOut', 'Sign out of apps');
+    signOutBtn.addEventListener('click', async () => {
+      await vault.signOut();
+      setStatus('Signed out of apps. Saved accounts stay in this browser.');
+      await render();
+    });
+    actions.append(signOutBtn);
   }
 
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.className = 'btn btn-danger';
   removeBtn.dataset.testid = 'remove-shared-identity';
-  removeBtn.textContent = method === 'nip46' ? 'Disconnect' : 'Remove';
+  setButtonContent(removeBtn, 'trash', method === 'nip46' ? 'Disconnect' : 'Remove');
   removeBtn.addEventListener('click', async () => {
     const confirmMsg = method === 'nsec'
-      ? 'Remove this identity from login.iris.to? Make sure you have backed up its secret key first.'
+      ? 'Remove this account from this browser? Make sure you have copied your secret key first.'
       : method === 'nip46'
-        ? 'Disconnect this remote signer from login.iris.to?'
-        : 'Remove this browser extension identity from login.iris.to?';
+        ? 'Disconnect this remote signer?'
+        : 'Remove this browser extension account?';
     if (!window.confirm(confirmMsg)) {
       return;
     }
-    revealedPubkeys.delete(identity.pubkey);
     await vault.removeIdentity(identity.pubkey);
-    setStatus('Identity removed from this browser.');
+    setStatus('Account removed from this browser.');
     await render();
   });
   actions.append(removeBtn);
 
-  card.append(top, npubLine);
-
-  if (isRevealed) {
-    const nsec = (identity as StoredSharedLoginNsecIdentity).nsec;
-    const textarea = document.createElement('textarea');
-    textarea.className = 'secret-box';
-    textarea.dataset.testid = 'shared-identity-nsec';
-    textarea.readOnly = true;
-    textarea.rows = 2;
-    textarea.spellcheck = false;
-    textarea.value = nsec;
-    textarea.addEventListener('focus', () => textarea.select());
-
-    const secretActions = document.createElement('div');
-    secretActions.className = 'actions';
-
-    const copyKeyBtn = document.createElement('button');
-    copyKeyBtn.type = 'button';
-    copyKeyBtn.className = 'btn btn-primary';
-    copyKeyBtn.dataset.testid = 'copy-secret-key';
-    copyKeyBtn.textContent = 'Copy nsec';
-    copyKeyBtn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(nsec);
-        setStatus('Copied secret key. Keep it somewhere safe.');
-      } catch {
-        setStatus('Copy failed. Select the key or download it.');
-      }
-    });
-
-    const downloadBtn = document.createElement('button');
-    downloadBtn.type = 'button';
-    downloadBtn.className = 'btn';
-    downloadBtn.dataset.testid = 'download-secret-key';
-    downloadBtn.textContent = 'Download backup';
-    downloadBtn.addEventListener('click', () => {
-      downloadSecretKey(npub, nsec);
-      setStatus('Downloaded secret key backup file.');
-    });
-
-    secretActions.append(copyKeyBtn, downloadBtn);
-    card.append(textarea, secretActions);
-  }
-
-  card.append(actions);
+  card.append(top, actions);
   return card;
 }
 
@@ -270,16 +284,13 @@ async function render(): Promise<void> {
     vault.getSession({ includeExtension: true }),
   ]);
   const activePubkey = session.status === 'active' ? (session.activeAccount?.pubkey ?? null) : null;
-  if (signOutAllBtn) {
-    signOutAllBtn.hidden = !activePubkey;
-  }
   listEl.replaceChildren();
 
   if (identities.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'hint';
     empty.dataset.testid = 'empty-identities';
-    empty.textContent = 'No shared identities saved in this browser yet.';
+    empty.textContent = 'No saved accounts.';
     listEl.append(empty);
     return;
   }
@@ -300,19 +311,13 @@ async function render(): Promise<void> {
   }
 }
 
-signOutAllBtn?.addEventListener('click', async () => {
-  await vault.signOut();
-  setStatus('Signed out across Iris apps. Your saved keys remain here until removed.');
-  await render();
-});
-
 importForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   importErrorEl.textContent = '';
   try {
     const imported = await vault.importNsec(importNsecInput.value);
     importNsecInput.value = '';
-    setStatus(`Imported ${imported.name || imported.npub.slice(0, 16)}.`);
+    setStatus(imported.name ? `Added ${imported.name}.` : 'Account added.');
     await render();
   } catch (error) {
     importErrorEl.textContent = error instanceof Error ? error.message : 'Could not import secret key.';
@@ -325,7 +330,7 @@ remoteForm?.addEventListener('submit', async (event) => {
   const bunker = remoteBunkerInput.value.trim();
   if (!bunker) return;
   remoteErrorEl.textContent = '';
-  remoteAuthEl.textContent = 'Waiting for your signer…';
+  remoteAuthEl.textContent = 'Waiting for signer…';
   remoteConnectBtn.disabled = true;
   remoteBunkerInput.disabled = true;
   try {
@@ -340,7 +345,7 @@ remoteForm?.addEventListener('submit', async (event) => {
           link.href = parsed.href;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
-          link.textContent = 'Open signer to approve connection';
+          link.textContent = 'Approve in signer';
           remoteAuthEl.replaceChildren(link);
         } catch {
           // Ignore invalid auth url.
@@ -350,7 +355,7 @@ remoteForm?.addEventListener('submit', async (event) => {
     const imported = await vault.importRemoteSigner(session);
     remoteBunkerInput.value = '';
     remoteAuthEl.textContent = '';
-    setStatus(`Connected remote signer ${imported.npub.slice(0, 16)}.`);
+    setStatus(imported.name ? `Connected ${imported.name}.` : 'Remote signer connected.');
     await render();
   } catch (error) {
     remoteAuthEl.textContent = '';
@@ -366,14 +371,14 @@ extensionConnectBtn?.addEventListener('click', async () => {
   remoteErrorEl.textContent = '';
   const extension = getLocalExtension();
   if (!extension) {
-    remoteErrorEl.textContent = 'No Nostr browser extension found.';
+    remoteErrorEl.textContent = 'No browser extension found.';
     return;
   }
   extensionConnectBtn.disabled = true;
   try {
     const pubkey = await extension.getPublicKey();
     const account = await vault.registerExtension(pubkey);
-    setStatus(`Connected browser extension ${account.npub.slice(0, 16)}.`);
+    setStatus(account.name ? `Connected ${account.name}.` : 'Browser extension connected.');
     await render();
   } catch (error) {
     remoteErrorEl.textContent = error instanceof Error ? error.message : 'Could not connect browser extension.';
@@ -382,10 +387,6 @@ extensionConnectBtn?.addEventListener('click', async () => {
   }
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') hideAllSecrets();
-});
-window.addEventListener('pagehide', hideAllSecrets);
 window.addEventListener('hashchange', () => void render());
 window.addEventListener('load', syncExtensionButton);
 window.setTimeout(syncExtensionButton, 500);

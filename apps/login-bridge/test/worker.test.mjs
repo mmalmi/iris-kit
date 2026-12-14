@@ -88,3 +88,33 @@ test('recovery form on login.iris.to does not ask for a display name', () => {
   assert.equal(html.includes('Display name'), false);
   assert.equal(html.includes('id="import-name"'), false);
 });
+
+test('backup page avoids raw npub/nsec jargon, decorative fluff, reveal toggles, and ambiguous header sign-out', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../src/backup.ts', import.meta.url), 'utf8');
+  const visibleHtml = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ');
+
+  assert.equal(/\b(npub1?|nsec1?|nip-46|bunker:\/\/)\b/i.test(visibleHtml), false);
+  assert.equal(html.includes('class="badge"'), false);
+  assert.equal(html.includes('class="subtitle"'), false);
+  assert.equal(html.includes('id="sign-out-all"'), false);
+  assert.equal(html.includes('placeholder="nsec1'), false);
+  assert.equal(html.includes('placeholder="bunker://'), false);
+
+  assert.equal(script.includes('reveal-secret-key'), false);
+  assert.equal(script.includes('hide-secret-key'), false);
+  assert.equal(script.includes('shared-identity-npub'), false);
+  assert.equal(script.includes('shared-identity-nsec'), false);
+  assert.equal(script.includes('download-secret-key'), false);
+  assert.equal(script.includes('Copy npub'), false);
+  assert.equal(script.includes('Copy nsec'), false);
+
+  assert.ok(script.includes("label: 'Copy ID'"));
+  assert.ok(script.includes("testId: 'copy-id'"));
+  assert.ok(script.includes("label: 'Copy secret key'"));
+  assert.ok(script.includes("testId: 'copy-secret-key'"));
+  assert.ok(script.includes("'Sign out of apps'"));
+});
