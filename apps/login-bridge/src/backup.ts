@@ -18,7 +18,7 @@ const ICON_PATHS = {
   copy: 'M16 2H6a2 2 0 0 0-2 2v12h2V4h10V2zm3 4H10a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z',
   check: 'M9.55 18 3.85 12.3l1.42-1.42 4.28 4.28 9.18-9.18 1.42 1.42z',
   key: 'M12.65 10A6 6 0 1 0 7 18a6 6 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4z',
-  signIn: 'M11 7 9.6 8.4l2.6 2.6H2v2h10.2l-2.6 2.6L11 17l5-5-5-5zm9 12h-8v2h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2h-8v2h8v14z',
+  activate: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z',
   signOut: 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4V5z',
   trash: 'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
 } as const;
@@ -183,7 +183,7 @@ function renderIdentityCard(
   if (isActive) {
     const activeBadge = document.createElement('span');
     activeBadge.className = 'pill pill-active';
-    activeBadge.textContent = 'Signed in';
+    activeBadge.textContent = 'Active';
     titleWrap.append(activeBadge);
   }
 
@@ -203,17 +203,17 @@ function renderIdentityCard(
   actions.className = 'actions';
 
   if (!isActive) {
-    const signInBtn = document.createElement('button');
-    signInBtn.type = 'button';
-    signInBtn.className = 'btn btn-primary';
-    signInBtn.dataset.testid = 'set-active-identity';
-    setButtonContent(signInBtn, 'signIn', 'Sign in');
-    signInBtn.addEventListener('click', async () => {
+    const activateBtn = document.createElement('button');
+    activateBtn.type = 'button';
+    activateBtn.className = 'btn btn-primary';
+    activateBtn.dataset.testid = 'set-active-identity';
+    setButtonContent(activateBtn, 'activate', 'Activate');
+    activateBtn.addEventListener('click', async () => {
       await vault.setActiveAccount(identity.pubkey);
-      setStatus(identity.name ? `Signed in as ${identity.name}.` : 'Signed in.');
+      setStatus(identity.name ? `Activated ${identity.name}.` : 'Account activated.');
       await render();
     });
-    actions.append(signInBtn);
+    actions.append(activateBtn);
   }
 
   const copyIdBtn = createCopyButton({

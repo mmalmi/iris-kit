@@ -136,5 +136,7 @@ test('backup page avoids raw npub/nsec jargon, decorative fluff, reveal toggles,
   assert.ok(script.includes("testId: 'copy-id'"));
   assert.ok(script.includes("label: 'Copy secret key'"));
   assert.ok(script.includes("testId: 'copy-secret-key'"));
+  assert.ok(script.includes("'Activate'"));
+  assert.equal(script.includes("'Sign in'"), false);
   assert.ok(script.includes("'Sign out of apps'"));
 });
