@@ -76,6 +76,10 @@ function createCopyButton(options: {
     try {
       await navigator.clipboard.writeText(options.getValue());
       if (resetTimer !== null) window.clearTimeout(resetTimer);
+      if (!button.style.minWidth) {
+        const width = button.getBoundingClientRect().width;
+        if (width > 0) button.style.minWidth = `${width}px`;
+      }
       button.classList.add('btn-copied');
       setButtonContent(button, 'check', options.copiedLabel ?? 'Copied');
       setStatus('');
@@ -83,6 +87,7 @@ function createCopyButton(options: {
         resetTimer = null;
         if (!button.isConnected) return;
         button.classList.remove('btn-copied');
+        button.style.minWidth = '';
         setButtonContent(button, options.icon, options.label);
       }, COPY_FEEDBACK_MS);
     } catch {
@@ -202,20 +207,6 @@ function renderIdentityCard(
   const actions = document.createElement('div');
   actions.className = 'actions';
 
-  if (!isActive) {
-    const activateBtn = document.createElement('button');
-    activateBtn.type = 'button';
-    activateBtn.className = 'btn btn-primary';
-    activateBtn.dataset.testid = 'set-active-identity';
-    setButtonContent(activateBtn, 'activate', 'Activate');
-    activateBtn.addEventListener('click', async () => {
-      await vault.setActiveAccount(identity.pubkey);
-      setStatus(identity.name ? `Activated ${identity.name}.` : 'Account activated.');
-      await render();
-    });
-    actions.append(activateBtn);
-  }
-
   const copyIdBtn = createCopyButton({
     icon: 'copy',
     label: 'Copy ID',
@@ -240,16 +231,28 @@ function renderIdentityCard(
   if (isActive) {
     const signOutBtn = document.createElement('button');
     signOutBtn.type = 'button';
-    signOutBtn.className = 'btn';
+    signOutBtn.className = 'btn btn-session';
     signOutBtn.dataset.testid = 'sign-out';
     signOutBtn.title = 'Sign out of Iris apps without removing saved accounts';
     setButtonContent(signOutBtn, 'signOut', 'Sign out of apps');
     signOutBtn.addEventListener('click', async () => {
       await vault.signOut();
-      setStatus('Signed out of apps. Saved accounts stay in this browser.');
-      await render();
+      setStatus('Signed out (accounts kept).');
+      await render({ focusPubkey: identity.pubkey });
     });
     actions.append(signOutBtn);
+  } else {
+    const activateBtn = document.createElement('button');
+    activateBtn.type = 'button';
+    activateBtn.className = 'btn btn-primary btn-session';
+    activateBtn.dataset.testid = 'set-active-identity';
+    setButtonContent(activateBtn, 'activate', 'Activate');
+    activateBtn.addEventListener('click', async () => {
+      await vault.setActiveAccount(identity.pubkey);
+      setStatus('');
+      await render({ focusPubkey: identity.pubkey });
+    });
+    actions.append(activateBtn);
   }
 
   const removeBtn = document.createElement('button');
@@ -276,7 +279,7 @@ function renderIdentityCard(
   return card;
 }
 
-async function render(): Promise<void> {
+async function render(options?: { focusPubkey?: string }): Promise<void> {
   syncExtensionButton();
   const highlightedNpub = getHighlightedNpub();
   const [identities, session] = await Promise.all([
@@ -284,14 +287,13 @@ async function render(): Promise<void> {
     vault.getSession({ includeExtension: true }),
   ]);
   const activePubkey = session.status === 'active' ? (session.activeAccount?.pubkey ?? null) : null;
-  listEl.replaceChildren();
 
   if (identities.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'hint';
     empty.dataset.testid = 'empty-identities';
     empty.textContent = 'No saved accounts.';
-    listEl.append(empty);
+    listEl.replaceChildren(empty);
     return;
   }
 
@@ -301,13 +303,17 @@ async function render(): Promise<void> {
     const aMatch = highlightedNpub && (highlightedNpub === aNpub || highlightedNpub === a.pubkey) ? 1 : 0;
     const bMatch = highlightedNpub && (highlightedNpub === bNpub || highlightedNpub === b.pubkey) ? 1 : 0;
     if (aMatch !== bMatch) return bMatch - aMatch;
-    if (a.pubkey === activePubkey && b.pubkey !== activePubkey) return -1;
-    if (b.pubkey === activePubkey && a.pubkey !== activePubkey) return 1;
-    return b.createdAt - a.createdAt;
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    return a.pubkey.localeCompare(b.pubkey);
   });
 
-  for (const identity of ordered) {
-    listEl.append(renderIdentityCard(identity, highlightedNpub, activePubkey));
+  const cards = ordered.map((identity) => renderIdentityCard(identity, highlightedNpub, activePubkey));
+  listEl.replaceChildren(...cards);
+
+  if (options?.focusPubkey) {
+    const selector = `[data-pubkey="${options.focusPubkey}"] .btn-session`;
+    const nextBtn = listEl.querySelector<HTMLButtonElement>(selector);
+    nextBtn?.focus({ preventScroll: true });
   }
 }
 

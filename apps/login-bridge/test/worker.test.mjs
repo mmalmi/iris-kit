@@ -139,4 +139,6 @@ test('backup page avoids raw npub/nsec jargon, decorative fluff, reveal toggles,
   assert.ok(script.includes("'Activate'"));
   assert.equal(script.includes("'Sign in'"), false);
   assert.ok(script.includes("'Sign out of apps'"));
+  assert.equal(script.includes('a.pubkey === activePubkey'), false);
+  assert.ok(script.includes('btn-session'));
 });
