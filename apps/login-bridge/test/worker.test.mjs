@@ -89,6 +89,15 @@ test('assets are immutable same-origin and unknown paths return 404', async () =
   const missingAsset = await worker.fetch(new Request('https://login.iris.to/assets/missing-12345678.js'), env);
   assert.equal(missingAsset.status, 404);
 
+  const faviconEnv = createMockEnv({ '/favicon.svg': '<svg></svg>' });
+  const favicon = await worker.fetch(new Request('https://login.iris.to/favicon.svg'), faviconEnv);
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(favicon.headers.get('cache-control'), 'public, max-age=86400');
+
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('href="./favicon.svg"'));
+
   const unknown = await worker.fetch(new Request('https://login.iris.to/anything-else'), env);
   assert.equal(unknown.status, 404);
 });

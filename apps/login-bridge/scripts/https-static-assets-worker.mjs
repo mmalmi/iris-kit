@@ -134,6 +134,16 @@ export default {
       ]);
     }
 
+    if (url.pathname === '/favicon.svg') {
+      const response = await env.ASSETS.fetch(request);
+      if (!response.ok) return new Response('Not Found', { status: 404 });
+      return withHeaders(response, [
+        ...COMMON_HEADERS,
+        ['cross-origin-resource-policy', 'same-origin'],
+        ['cache-control', 'public, max-age=86400'],
+      ]);
+    }
+
     if (url.pathname.startsWith('/assets/')) {
       const response = await env.ASSETS.fetch(request);
       if (!response.ok) {
