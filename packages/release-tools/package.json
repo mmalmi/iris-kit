@@ -17,6 +17,7 @@
       "types": "./src/isolatedBrowser.d.ts",
       "default": "./src/isolatedBrowser.mjs"
     },
+    "./linkPreview": "./src/linkPreview.mjs",
     "./staticAssetsWorker": "./src/staticAssetsWorker.mjs",
     "./verifyDependencyLock": "./src/verifyDependencyLock.mjs"
   },
@@ -29,6 +30,7 @@
     "src/hashtreePaths.mjs",
     "src/isolatedBrowser.mjs",
     "src/isolatedBrowser.d.ts",
+    "src/linkPreview.mjs",
     "src/staticAssetsWorker.mjs",
     "src/verifyDependencyLock.mjs"
   ],
