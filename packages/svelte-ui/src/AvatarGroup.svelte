@@ -34,11 +34,11 @@
   style="display:flex;align-items:center;overflow:visible;"
 >
   {#each visibleItems as item, index (item.pubkey)}
+    {@const safeHref = sanitizeSafeHref(item.href)}
     <div
       class="iris-avatar-group-item"
       style={`position:relative;display:flex;flex:0 0 auto;margin-left:${index === 0 ? 0 : -normalizedOverlap}px;z-index:${visibleItems.length - index};`}
     >
-      {@const safeHref = sanitizeSafeHref(item.href)}
       {#if safeHref}
         <a
           href={safeHref}
