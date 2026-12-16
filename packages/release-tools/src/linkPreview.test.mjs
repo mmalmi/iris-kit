@@ -43,7 +43,7 @@ test('isInteractiveBrowserNavigation separates browsers from crawlers and unfurl
 
 test('signImgProxyUrl signs valid https URLs and rejects unsafe schemes or credentials', async () => {
   const signed = await signImgProxyUrl('https://cdn.iris.to/sample.png', { width: 1200 });
-  assert.match(signed, /^https:\/\/imgproxy\.iris\.to\/[A-Za-z0-9_-]+\/rs:fit:1200:0\/[A-Za-z0-9_-]+$/);
+  assert.match(signed, /^https:\/\/imgproxy\.iris\.to\/[A-Za-z0-9_-]+\/rs:fit:1200:0\/[A-Za-z0-9_-]+\.jpg$/);
   const square = await signImgProxyUrl('https://cdn.iris.to/avatar.png', { width: 512, height: 512, square: true });
   assert.match(square, /\/rs:fill:512:512\//);
   assert.equal(await signImgProxyUrl('http://example.com/a.png'), '');
