@@ -99,6 +99,13 @@ import {
     formatZapAmount,
 } from "@iris/svelte-ui/exchangeRates";
 import {
+    buildTipRequestTemplate,
+    formatTipBadge,
+    resolveLightningEndpoint,
+    summarizeTipReceipts,
+} from "@iris/svelte-ui/tips";
+import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
+import {
     buildSharedLoginFramePolicy,
     createSharedLoginAppHelper,
     DEFAULT_SHARED_LOGIN_BRIDGE_PATH,
@@ -278,6 +285,13 @@ if (createReportDraft({ id: "1".repeat(64), pubkey: sampleHex }, "spam", "", 1_7
 if (typeof createExchangeRateClient !== "function" || convertSats(100, "SAT", null) !== 100 || formatZapAmount(21, "SAT", null) !== "21 SAT") {
     throw new Error("svelte-ui exchangeRates TS mismatch");
 }
+if (resolveLightningEndpoint({ lud16: "alice@example.com" }) !== "https://example.com/.well-known/lnurlp/alice"
+    || buildTipRequestTemplate({ recipientPubkey: "a".repeat(64), amountSats: 21, relays: ["wss://relay.damus.io"] }).kind !== 9734
+    || summarizeTipReceipts([]).tipCount !== 0
+    || formatTipBadge(21, "SAT", null) !== "21 sats"
+    || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")) {
+    throw new Error("svelte-ui tips/qrSvg TS mismatch");
+}
 if (typeof createDenyProxy !== "function" || typeof createIsolatedBrowserFixture !== "function"
     || proxyBypass("https://social.iris.to") !== "127.0.0.1,localhost,[::1],https://social.iris.to:443") {
     throw new Error("release-tools isolatedBrowser TS mismatch");
@@ -340,6 +354,8 @@ import { createReportDraft } from "@iris/nostr-content/reports";
 import { getLongformMetadata } from "@iris/nostr-content/longform";
 import { parseBolt11Millisats } from "@iris/nostr-content/bolt11";
 import { convertSats, createExchangeRateClient, formatZapAmount } from "@iris/svelte-ui/exchangeRates";
+import { buildTipRequestTemplate, formatTipBadge, resolveLightningEndpoint } from "@iris/svelte-ui/tips";
+import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
 import { CallOpus } from "@iris/calls/opus";
 
 const values = new Map();
@@ -388,7 +404,11 @@ if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
     || parseBolt11Millisats("invalid") !== null
     || typeof createExchangeRateClient !== "function"
     || convertSats(21, "SAT", null) !== 21
-    || formatZapAmount(21, "SAT", null) !== "21 SAT") {
+    || formatZapAmount(21, "SAT", null) !== "21 SAT"
+    || resolveLightningEndpoint({ lud16: "bob@example.com" }) !== "https://example.com/.well-known/lnurlp/bob"
+    || buildTipRequestTemplate({ recipientPubkey: "b".repeat(64), amountSats: 21, relays: [] }).kind !== 9734
+    || formatTipBadge(21, "SAT", null) !== "21 sats"
+    || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")) {
     throw new Error("nostr-content/svelte-ui new modules runtime mismatch");
 }
 const packedOpus = await CallOpus.open();

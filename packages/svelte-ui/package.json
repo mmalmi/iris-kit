@@ -1,6 +1,6 @@
 {
   "name": "@iris/svelte-ui",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -157,6 +157,22 @@
     "./exchangeRates": {
       "types": "./src/exchangeRates.ts",
       "default": "./dist/exchangeRates.js"
+    },
+    "./TipModal.svelte": {
+      "svelte": "./src/TipModal.svelte",
+      "default": "./src/TipModal.svelte"
+    },
+    "./TipButton.svelte": {
+      "svelte": "./src/TipButton.svelte",
+      "default": "./src/TipButton.svelte"
+    },
+    "./tips": {
+      "types": "./src/tips.ts",
+      "default": "./dist/tips.js"
+    },
+    "./qrSvg": {
+      "types": "./src/qrSvg.ts",
+      "default": "./dist/qrSvg.js"
     }
   },
   "files": [
@@ -166,7 +182,7 @@
   ],
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "pnpm check && node --test src/*.test.mjs && node ./scripts/test-contact-memory-package.mjs",
+    "test": "pnpm build && pnpm check && node --test src/*.test.mjs && node ./scripts/test-contact-memory-package.mjs",
     "build": "node ./scripts/build-contact-memory.mjs"
   },
   "dependencies": {
