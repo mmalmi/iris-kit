@@ -11,7 +11,7 @@ import {
 } from '@fips/core'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { getPublicKey } from 'nostr-tools/pure'
-import { buildCallV4Aad, type CallV4Header, type TrackId } from './protocolV4.js'
+import { buildCallV4Aad, isValidTrackId, roomTagsEqual, type CallV4Header, type TrackId } from './protocolV4.js'
 
 const encoder = new TextEncoder()
 const MEDIA_KEY_INFO = encoder.encode('iris-call-v4-media-key')
@@ -419,4 +419,98 @@ export class OriginCommitVerifier {
       ...(forgedPeers.size ? { forgedPeers: [...forgedPeers] } : {}),
     }
   }
+}
+
+/**
+ * IC4C: Compact binary wire envelope for BIP-340 Schnorr OriginCommitMessage (~3.7x smaller than JSON).
+ *   [0..4]   magic "IC4C"
+ *   [4..12]  roomTag (8B)
+ *   [12..16] senderTag (u32 BE)
+ *   [16..80] sig (64B BIP-340 Schnorr signature)
+ *   [80]     count (1..47)
+ *   [81..]   count * 23B entries: [1B trackId][2B keyEpoch BE][4B seq BE][16B hash16]
+ */
+export const ORIGIN_COMMIT_HEADER = 81
+export const ORIGIN_COMMIT_ENTRY_BYTES = 23
+export const MAX_ORIGIN_COMMIT_BINARY_ENTRIES = 47
+
+export function isOriginCommitPacket(packet: Uint8Array): boolean {
+  return (
+    packet.length >= ORIGIN_COMMIT_HEADER + ORIGIN_COMMIT_ENTRY_BYTES
+    && packet[0] === 73
+    && packet[1] === 67
+    && packet[2] === 52
+    && packet[3] === 67
+  )
+}
+
+export function encodeOriginCommitBinary(roomTag: Uint8Array, commit: OriginCommitMessage): Uint8Array | null {
+  if (
+    roomTag.length !== 8
+    || !commit
+    || !Number.isInteger(commit.senderTag)
+    || !Array.isArray(commit.entries)
+    || commit.entries.length === 0
+    || commit.entries.length > MAX_ORIGIN_COMMIT_BINARY_ENTRIES
+    || !/^[0-9a-f]{128}$/.test(commit.sigHex)
+  ) {
+    return null
+  }
+  const out = new Uint8Array(ORIGIN_COMMIT_HEADER + commit.entries.length * ORIGIN_COMMIT_ENTRY_BYTES)
+  out[0] = 73; out[1] = 67; out[2] = 52; out[3] = 67 // "IC4C"
+  out.set(roomTag, 4)
+  const tag = commit.senderTag >>> 0
+  out[12] = tag >>> 24
+  out[13] = (tag >>> 16) & 0xff
+  out[14] = (tag >>> 8) & 0xff
+  out[15] = tag & 0xff
+  out.set(fromHex(commit.sigHex), 16)
+  out[80] = commit.entries.length
+  let offset = ORIGIN_COMMIT_HEADER
+  for (const e of commit.entries) {
+    if (
+      !isValidTrackId(e.trackId)
+      || !Number.isInteger(e.keyEpoch) || e.keyEpoch < 0 || e.keyEpoch > 0xffff
+      || !Number.isInteger(e.seq) || e.seq < 0 || e.seq > 0xffffffff
+      || !/^[0-9a-f]{32}$/.test(e.hashHex)
+    ) {
+      return null
+    }
+    out[offset] = e.trackId
+    out[offset + 1] = (e.keyEpoch >>> 8) & 0xff
+    out[offset + 2] = e.keyEpoch & 0xff
+    const seq = e.seq >>> 0
+    out[offset + 3] = seq >>> 24
+    out[offset + 4] = (seq >>> 16) & 0xff
+    out[offset + 5] = (seq >>> 8) & 0xff
+    out[offset + 6] = seq & 0xff
+    out.set(fromHex(e.hashHex), offset + 7)
+    offset += ORIGIN_COMMIT_ENTRY_BYTES
+  }
+  return out
+}
+
+export function decodeOriginCommitBinary(
+  packet: Uint8Array,
+  expectedRoomTag?: Uint8Array,
+): OriginCommitMessage | null {
+  if (!isOriginCommitPacket(packet)) return null
+  if (expectedRoomTag && !roomTagsEqual(packet.subarray(4, 12), expectedRoomTag)) return null
+  const count = packet[80]
+  if (count === 0 || count > MAX_ORIGIN_COMMIT_BINARY_ENTRIES) return null
+  if (packet.length !== ORIGIN_COMMIT_HEADER + count * ORIGIN_COMMIT_ENTRY_BYTES) return null
+  const senderTag = ((packet[12] << 24) | (packet[13] << 16) | (packet[14] << 8) | packet[15]) >>> 0
+  const sigHex = toHex(packet.subarray(16, 80))
+  const entries = new Array<OriginCommitEntry>(count)
+  let offset = ORIGIN_COMMIT_HEADER
+  for (let i = 0; i < count; i++) {
+    const trackId = packet[offset]
+    if (!isValidTrackId(trackId)) return null
+    const keyEpoch = (packet[offset + 1] << 8) | packet[offset + 2]
+    const seq = ((packet[offset + 3] << 24) | (packet[offset + 4] << 16) | (packet[offset + 5] << 8) | packet[offset + 6]) >>> 0
+    const hashHex = toHex(packet.subarray(offset + 7, offset + 23))
+    entries[i] = { trackId, keyEpoch, seq, hashHex }
+    offset += ORIGIN_COMMIT_ENTRY_BYTES
+  }
+  return { senderTag, entries, sigHex }
 }

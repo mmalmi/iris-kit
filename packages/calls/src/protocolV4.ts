@@ -21,6 +21,21 @@ export const CHUNK_V4 = 1100
 export const MAX_AUDIO_V4_BYTES = 1320 // 1275 Opus + 16 AEAD tag headroom
 export const MAX_VIDEO_V4_BYTES = 262176 // 262144 H.264 + 16 AEAD tag headroom
 
+/**
+ * IC4B: Cross-speaker opaque IC04 bundle envelope for same-tick helper fanout.
+ * Packs multiple already-encrypted IC04 datagrams into one outer datagram without
+ * decrypting or modifying inner frames (100% blind SFrame E2EE).
+ *
+ * Fixed 13-byte header + length-prefixed opaque IC04 packets:
+ *   [0..4]   magic "IC4B"
+ *   [4..12]  roomTag (8B)
+ *   [12]     count (1..32)
+ *   [13..]   repeated count times: [2B len BE][len bytes raw IC04 packet]
+ */
+export const BUNDLE_V4_HEADER = 13
+export const MAX_BUNDLE_V4_BYTES = 1180
+export const MAX_BUNDLE_V4_ITEMS = 32
+
 export const TRACK_AUDIO = 1 as const
 export const TRACK_VIDEO_LOW = 2 as const
 export const TRACK_VIDEO_HIGH = 3 as const
@@ -122,6 +137,85 @@ export function buildCallV4Aad(header: CallV4Header): Uint8Array {
 
 export function isCallV4Packet(packet: Uint8Array): boolean {
   return packet.length > HEADER_V4 && packet[0] === 73 && packet[1] === 67 && packet[2] === 48 && packet[3] === 52
+}
+
+export function isCallV4Bundle(packet: Uint8Array): boolean {
+  return packet.length > BUNDLE_V4_HEADER + 2 && packet[0] === 73 && packet[1] === 67 && packet[2] === 52 && packet[3] === 66
+}
+
+/**
+ * Packs opaque encrypted IC04 packets into one or more bounded IC4B bundle datagrams.
+ * Helpers call this on a tick boundary to turn k concurrent speakers into 1 outer send per listener.
+ */
+export function encodeCallV4Bundle(
+  roomTag: Uint8Array,
+  packets: readonly Uint8Array[],
+  maxBytes = MAX_BUNDLE_V4_BYTES,
+): Uint8Array[] {
+  if (roomTag.length !== 8 || packets.length === 0) return []
+  const cap = Math.max(BUNDLE_V4_HEADER + 2 + HEADER_V4 + 1, Math.min(MAX_BUNDLE_V4_BYTES, Math.floor(maxBytes)))
+  const out: Uint8Array[] = []
+  let batch: Uint8Array[] = []
+  let batchBytes = BUNDLE_V4_HEADER
+
+  const flush = () => {
+    if (!batch.length) return
+    const buf = new Uint8Array(batchBytes)
+    buf[0] = 73; buf[1] = 67; buf[2] = 52; buf[3] = 66 // "IC4B"
+    buf.set(roomTag, 4)
+    buf[12] = batch.length
+    let offset = BUNDLE_V4_HEADER
+    for (const pkt of batch) {
+      buf[offset] = (pkt.length >>> 8) & 0xff
+      buf[offset + 1] = pkt.length & 0xff
+      offset += 2
+      buf.set(pkt, offset)
+      offset += pkt.length
+    }
+    out.push(buf)
+    batch = []
+    batchBytes = BUNDLE_V4_HEADER
+  }
+
+  for (const pkt of packets) {
+    if (!isCallV4Packet(pkt) || pkt.length > HEADER_V4 + CHUNK_V4) continue
+    const needed = 2 + pkt.length
+    if (BUNDLE_V4_HEADER + needed > cap) {
+      // Oversized single packet cannot fit inside bundle cap; flush prior batch and skip.
+      flush()
+      continue
+    }
+    if (batch.length >= MAX_BUNDLE_V4_ITEMS || batchBytes + needed > cap) {
+      flush()
+    }
+    batch.push(pkt)
+    batchBytes += needed
+  }
+  flush()
+  return out
+}
+
+/** Zero-copy unpacker returning subarray views of each inner IC04 packet. */
+export function decodeCallV4Bundle(packet: Uint8Array, expectedRoomTag?: Uint8Array): Uint8Array[] | null {
+  if (!isCallV4Bundle(packet) || packet.length > MAX_BUNDLE_V4_BYTES) return null
+  if (expectedRoomTag && !roomTagsEqual(packet.subarray(4, 12), expectedRoomTag)) return null
+  const count = packet[12]
+  if (count === 0 || count > MAX_BUNDLE_V4_ITEMS) return null
+  const items = new Array<Uint8Array>(count)
+  let offset = BUNDLE_V4_HEADER
+  for (let i = 0; i < count; i++) {
+    if (offset + 2 > packet.length) return null
+    const len = (packet[offset] << 8) | packet[offset + 1]
+    offset += 2
+    if (len <= HEADER_V4 || len > HEADER_V4 + CHUNK_V4 || offset + len > packet.length) return null
+    const slice = packet.subarray(offset, offset + len)
+    if (!isCallV4Packet(slice)) return null
+    if (expectedRoomTag && !roomTagsEqual(slice.subarray(4, 12), expectedRoomTag)) return null
+    items[i] = slice
+    offset += len
+  }
+  if (offset !== packet.length) return null
+  return items
 }
 
 /** Zero-copy blind header inspection for forwarders and demuxers. */

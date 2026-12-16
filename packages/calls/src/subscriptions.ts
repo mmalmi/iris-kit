@@ -26,6 +26,10 @@ export interface ViewportSubscriptionInput {
   maxVideoDecoders?: number
   degradedPeers?: ReadonlySet<string>
   overrides?: ReadonlyMap<string, Partial<PeerSubscription>>
+  /** Set false to deafen / unsubscribe from all remote audio tracks (default true). */
+  audioEnabled?: boolean
+  /** Optional receiver-selected active audio set (e.g. from ActiveAudioSelector top-4). */
+  activeAudioPeers?: ReadonlySet<string>
 }
 
 export function subscriptionToTracks(sub: PeerSubscription): TrackId[] {
@@ -52,14 +56,147 @@ export function subscriptionsEqual(a: PeerSubscription | undefined, b: PeerSubsc
   return a.audio === b.audio && a.video === b.video && a.screen === b.screen
 }
 
+/** Compute RMS amplitude [0..1] of a mono PCM frame (used locally or for E2EE energy beacons, never cleartext headers). */
+export function computeAudioRms(pcm: Float32Array): number {
+  if (!pcm.length) return 0
+  let sum = 0
+  for (let i = 0; i < pcm.length; i++) {
+    const s = pcm[i]
+    sum += s * s
+  }
+  return Math.min(1, Math.sqrt(sum / pcm.length))
+}
+
+/** Compact logarithmic 1-byte energy quantization [0..255] for E2EE activity beacons. */
+export function quantizeEnergyByte(rms: number): number {
+  if (!Number.isFinite(rms) || rms <= 0.0005) return 0
+  const clamped = Math.min(1, rms)
+  // Map [-66 dBFS .. 0 dBFS] linearly into [1..255].
+  const db = 20 * Math.log10(clamped)
+  return Math.max(1, Math.min(255, Math.round(((db + 66) / 66) * 255)))
+}
+
+export function dequantizeEnergyByte(level: number): number {
+  if (!Number.isFinite(level) || level <= 0) return 0
+  const clamped = Math.min(255, level)
+  const db = (clamped / 255) * 66 - 66
+  return Math.pow(10, db / 20)
+}
+
+export interface ActiveAudioSelectorOptions {
+  /** Maximum simultaneous remote speakers to subscribe to (default 4). */
+  maxSpeakers?: number
+  /** Sticky hold window in ms before an active speaker yields to a quieter peer (default 1500). */
+  holdMs?: number
+  /** Minimum RMS energy considered active speech (default 0.004). */
+  energyFloor?: number
+  /** Loudness margin required to preempt a held active speaker (default 1.25 = +25%). */
+  switchMargin?: number
+}
+
+interface SpeakerEntry {
+  energy: number
+  priority: number
+  lastActiveAt: number
+  selectedAt: number
+}
+
+/**
+ * Receiver-side top-K active audio selector (zero cleartext VAD exposed to forwarders).
+ * Fed by locally decrypted audio RMS or E2EE energy/priority beacons (team, proximity, focus).
+ * Uses sticky hold + hysteresis switchMargin so listener subscriptions never thrash during overlaps.
+ */
+export class ActiveAudioSelector {
+  private maxSpeakers: number
+  private readonly holdMs: number
+  private readonly energyFloor: number
+  private readonly switchMargin: number
+  private speakers = new Map<string, SpeakerEntry>()
+  private selected = new Set<string>()
+
+  constructor(options: ActiveAudioSelectorOptions = {}) {
+    this.maxSpeakers = Math.max(1, options.maxSpeakers ?? 4)
+    this.holdMs = Math.max(100, options.holdMs ?? 1500)
+    this.energyFloor = Math.max(0, options.energyFloor ?? 0.004)
+    this.switchMargin = Math.max(1, options.switchMargin ?? 1.25)
+  }
+
+  setMaxSpeakers(maxSpeakers: number) {
+    this.maxSpeakers = Math.max(1, Math.floor(maxSpeakers))
+  }
+
+  reportActivity(peer: string, energy: number, priority = 0, now = performance.now()) {
+    if (!Number.isFinite(energy) || energy < this.energyFloor) return
+    const prev = this.speakers.get(peer)
+    // Fast attack, smooth decay so transient syllables stay stable.
+    const smoothed = prev ? (energy > prev.energy ? energy : prev.energy * 0.65 + energy * 0.35) : energy
+    this.speakers.set(peer, {
+      energy: smoothed,
+      priority,
+      lastActiveAt: now,
+      selectedAt: prev?.selectedAt ?? -Infinity,
+    })
+  }
+
+  removePeer(peer: string) {
+    this.speakers.delete(peer)
+    this.selected.delete(peer)
+  }
+
+  clear() {
+    this.speakers.clear()
+    this.selected.clear()
+  }
+
+  select(now = performance.now()): Set<string> {
+    // Expire speakers silent beyond 2 * holdMs.
+    const expireMs = this.holdMs * 2
+    for (const [peer, state] of this.speakers) {
+      if (now - state.lastActiveAt > expireMs) {
+        this.speakers.delete(peer)
+        this.selected.delete(peer)
+      }
+    }
+
+    const candidates = [...this.speakers.entries()].map(([peer, state]) => {
+      const held = this.selected.has(peer) && now - state.lastActiveAt <= this.holdMs
+      const effectiveEnergy = held ? state.energy * this.switchMargin : state.energy
+      return { peer, state, held, effectiveEnergy }
+    })
+
+    candidates.sort((a, b) => {
+      if (b.state.priority !== a.state.priority) return b.state.priority - a.state.priority
+      const diff = b.effectiveEnergy - a.effectiveEnergy
+      if (Math.abs(diff) > 1e-9) return diff
+      return b.state.lastActiveAt - a.state.lastActiveAt || (a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : 0)
+    })
+
+    const next = new Set<string>()
+    for (const item of candidates.slice(0, this.maxSpeakers)) {
+      next.add(item.peer)
+      item.state.selectedAt = now
+    }
+    this.selected = next
+    return new Set(next)
+  }
+}
+
 /**
  * Computes receiver-driven track/layer subscriptions from UI layout and hardware decoder budget.
- * - Preserves overlapping speech (audio=true for every connected participant; Opus DTX handles silence).
+ * - Preserves overlapping speech (audio=true by default; optional activeAudioPeers caps to top-K).
  * - Small rooms (<=4 total) subscribe HD by default; larger grids subscribe thumbnails (low) unless focused.
  * - Caps concurrent video/screen decoders to avoid mobile hardware decoder exhaustion.
  */
 export function computeViewportSubscriptions(input: ViewportSubscriptionInput): Map<string, PeerSubscription> {
-  const { peers, focusedPeer, maxVideoDecoders = 9, degradedPeers, overrides } = input
+  const {
+    peers,
+    focusedPeer,
+    maxVideoDecoders = 9,
+    degradedPeers,
+    overrides,
+    audioEnabled = true,
+    activeAudioPeers,
+  } = input
   const result = new Map<string, PeerSubscription>()
   const totalParticipants = peers.length + 1
   const smallRoom = totalParticipants <= 4
@@ -99,8 +236,9 @@ export function computeViewportSubscriptions(input: ViewportSubscriptionInput): 
       decodersUsed++
     }
 
+    const defaultAudio = audioEnabled && (!activeAudioPeers || activeAudioPeers.has(item.peer))
     const sub: PeerSubscription = {
-      audio: override?.audio ?? true,
+      audio: override?.audio ?? defaultAudio,
       video: override?.video ?? video,
       screen: override?.screen ?? screen,
     }

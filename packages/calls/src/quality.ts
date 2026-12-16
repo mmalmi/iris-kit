@@ -46,6 +46,14 @@ export const LAYER_PROFILES = {
 
 export type SimulcastLayerName = keyof typeof LAYER_PROFILES
 
+/** Speech audio encoding presets (20 ms interactive vs 40 ms large-room packet reduction). */
+export const AUDIO_PROFILES = {
+  interactive: { frameMs: 20, samplesPerFrame: 960, bitrate: 24_000, sampleRate: 48_000, channels: 1 },
+  largeRoom: { frameMs: 40, samplesPerFrame: 1920, bitrate: 16_000, sampleRate: 48_000, channels: 1 },
+} as const
+
+export type AudioProfileName = keyof typeof AUDIO_PROFILES
+
 export function layerVideoGeometry(
   layer: SimulcastLayerName,
   capture: { width?: number; height?: number } | undefined,
