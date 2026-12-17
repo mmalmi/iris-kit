@@ -16,6 +16,7 @@ try {
     import { createContactMemoryStore } from '@iris/svelte-ui/contactMemoryStore';
     import { extractEntryModuleSrc, installChunkRecovery, reloadOnControllerChange } from '@iris/svelte-ui/chunkRecovery';
     import { normalizeHashtreeIndexRef, hashtreeIndexStatusLabel } from '@iris/svelte-ui/hashtreeIndexSettings';
+    import { getPublishableWriteBlossomUrls, partitionDiscoveredBlossomServers } from '@iris/svelte-ui/blossomServersSettings';
     assert.equal(observeContactName(emptyContactMemory(), 'Alice').accepted_name, 'Alice');
     const data = new Map();
     const store = createContactMemoryStore({getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v)});
@@ -29,6 +30,14 @@ try {
       'npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/nostr-event-index',
     );
     assert.equal(hashtreeIndexStatusLabel('available'), 'Available');
+    assert.deepEqual(
+      getPublishableWriteBlossomUrls([{ url: 'https://upload.iris.to/', write: true }]),
+      ['https://upload.iris.to'],
+    );
+    assert.deepEqual(
+      partitionDiscoveredBlossomServers([{ url: 'https://upload.iris.to' }], ['https://my.example.com/']).uniqueDiscovered,
+      ['https://my.example.com'],
+    );
     console.log('Packed svelte-ui TS subpath imports pass in Node');
   `], {cwd: fixture, stdio: 'inherit'});
 } finally {

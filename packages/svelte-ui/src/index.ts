@@ -20,6 +20,7 @@ export { default as SocialDistanceBadge } from './SocialDistanceBadge.svelte';
 export { default as SettingsGroup } from './SettingsGroup.svelte';
 export { default as SettingsGroupItem } from './SettingsGroupItem.svelte';
 export { default as HashtreeIndexSettings } from './HashtreeIndexSettings.svelte';
+export { default as BlossomServersSettings } from './BlossomServersSettings.svelte';
 export { default as PollCard } from './PollCard.svelte';
 export { default as PollComposerFields } from './PollComposerFields.svelte';
 export { default as TipModal } from './TipModal.svelte';
@@ -126,6 +127,31 @@ export {
   type HashtreeIndexStatus,
   type ParsedHashtreeIndexRef,
 } from './hashtreeIndexSettings';
+export {
+  areBlossomServersDefault,
+  BLOSSOM_SERVER_LIST_KIND,
+  buildBlossomServerListTemplate,
+  formatBlossomBytes,
+  formatBlossomFailureSummary,
+  formatBlossomHostLabel,
+  formatBlossomPublishStatusMessage,
+  getBlossomServerHealth,
+  getPublishableWriteBlossomUrls,
+  MAX_BLOSSOM_DISCOVERED_SERVERS,
+  mergeBlossomServersForPublish,
+  normalizeBlossomServerUrl,
+  partitionDiscoveredBlossomServers,
+  sanitizePublishableBlossomUrl,
+  type BlossomPublishResult,
+  type BlossomServerItem,
+  type BlossomServerListEventTemplate,
+  type BlossomServerUsage,
+  type BuildBlossomTemplateOptions,
+  type DiscoveredBlossomPartition,
+  type MergeBlossomPublishOptions,
+  type PublishableBlossomOptions,
+  type SanitizeBlossomUrlOptions,
+} from './blossomServersSettings';
 export { default as UserRow } from './UserRow.svelte';
 export { sanitizeSafeHref } from './safeHref';
 export {
