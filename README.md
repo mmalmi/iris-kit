@@ -12,7 +12,8 @@ Source: <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acnt
 - `@iris/svelte-ui`: shared Svelte identity UI.
 - `@iris/release-tools`: release, Cloudflare static-asset worker/deploy, lockfile verification, Hashtree path, deny-proxy isolated browser, and Negentropy graph-policy relay helpers used by standalone web apps.
 - `@iris/hashtree-app`: shared Hashtree app runtime helpers (service worker file bridge, response header hardening, stream writer, playable media classification/sniffing, transport usage ledger, hash router, debug logging, relays, profile edits) and small Svelte 5 UI components.
-- `@iris/live`: shared Hashtree live streaming helpers (append-only `LiveRecordingFile`, WebM/fMP4 DVR & HLS indexing, Blossom `LiveStorage`, rendition downscaling, MSE `LiveVideoPlayback`, domain-neutral HLS gateway config, NIP-53 event templates, and headless `HashtreeLiveBroadcast` controller).
+
+Note: `@iris/live` now lives in the dedicated Rust + TypeScript `iris-live` repository (`https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/iris-live`).
 
 App-specific routing, profile fetching, badges, media behavior, and release scripts stay in the app repos unless they become broadly reusable.
 

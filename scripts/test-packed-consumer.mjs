@@ -21,7 +21,6 @@ const wallet = packedPackage(/^iris-wallet-\d.*\.tgz$/);
 const profileEvents = packedPackage(/^iris-profile-events-\d.*\.tgz$/);
 const nostrContent = packedPackage(/^iris-nostr-content-\d.*\.tgz$/);
 const svelteUi = packedPackage(/^iris-svelte-ui-\d.*\.tgz$/);
-const live = packedPackage(/^iris-live-\d.*\.tgz$/);
 const releaseTools = packedPackage(/^iris-release-tools-\d.*\.tgz$/);
 
 writeFileSync(
@@ -38,7 +37,6 @@ writeFileSync(
                 "@iris/profile-events": `file:${profileEvents}`,
                 "@iris/nostr-content": `file:${nostrContent}`,
                 "@iris/svelte-ui": `file:${svelteUi}`,
-                "@iris/live": `file:${live}`,
                 "@iris/release-tools": `file:${releaseTools}`,
                 typescript: "5.9.3",
             },
@@ -160,26 +158,6 @@ import {
     type DenyProxy,
     type RejectedProxyRequest,
 } from "@iris/release-tools/isolatedBrowser";
-import {
-    buildLiveActivityTemplate,
-    canPublishLiveGateway,
-    HashtreeLiveBroadcast,
-    isLiveUuid,
-    LIVE_ACTIVITY_KIND,
-    liveGatewayUrls,
-    LiveRecordingFile,
-    LiveStorage,
-    liveTreeName,
-    LiveVideoIndex,
-    LiveVideoPlayback,
-    liveVideoSnapshot,
-    mediaSourceFor,
-    playbackRangeReader,
-    readEbmlHeader,
-    reserveWebmDuration,
-    resolveLiveGatewayOrigin,
-    startLiveRecorder,
-} from "@iris/live";
 
 const draft = buildRawProfileDraft(null, { name: '"Alice"', count: "9007199254740995" }, 100);
 const fields = readRawProfileFields(draft.content);
@@ -303,33 +281,6 @@ const _proxyCheck: (p: DenyProxy, r: RejectedProxyRequest) => boolean = (p, r) =
 if (!_proxyCheck({ url: "http://127.0.0.1:1", rejected: [], close: async () => {} }, { method: "CONNECT", target: "x" })) {
     throw new Error("release-tools isolatedBrowser type helper mismatch");
 }
-const sampleLiveId = "12345678-1234-4234-8234-123456789abc";
-if (!isLiveUuid(sampleLiveId)
-    || liveTreeName(sampleLiveId) !== "videos/live-" + sampleLiveId
-    || !canPublishLiveGateway(["wss://temp.iris.to"], [{ url: "https://upload.iris.to", write: true }])
-    || resolveLiveGatewayOrigin(["wss://temp.iris.to"], [{ url: "https://upload.iris.to", write: true }], "https://games.iris.to") !== "https://games.iris.to"
-    || liveGatewayUrls("https://games.iris.to", "a".repeat(64), sampleLiveId).streaming !== "https://games.iris.to/live/" + "a".repeat(64) + "/" + sampleLiveId + "/index.m3u8"
-    || buildLiveActivityTemplate({
-        id: sampleLiveId,
-        pubkey: "a".repeat(64),
-        title: "Test",
-        watchUrl: "https://games.iris.to/#watch=" + "a".repeat(64) + "." + sampleLiveId,
-        startedAtMs: 1_700_000_000_000,
-        createdAtSec: 1_700_000_001,
-    }).kind !== LIVE_ACTIVITY_KIND
-    || typeof HashtreeLiveBroadcast !== "function"
-    || typeof LiveRecordingFile !== "function"
-    || typeof LiveStorage !== "function"
-    || typeof LiveVideoIndex !== "function"
-    || typeof LiveVideoPlayback !== "function"
-    || typeof liveVideoSnapshot !== "function"
-    || typeof mediaSourceFor !== "function"
-    || typeof playbackRangeReader !== "function"
-    || typeof readEbmlHeader !== "function"
-    || typeof reserveWebmDuration !== "function"
-    || typeof startLiveRecorder !== "function") {
-    throw new Error("live TS mismatch");
-}
 `,
 );
 writeFileSync(
@@ -358,12 +309,6 @@ import { coolName } from "@iris/svelte-ui/profile";
 import { convertSats, createExchangeRateClient, formatZapAmount } from "@iris/svelte-ui/exchangeRates";
 import { buildTipRequestTemplate, formatTipBadge, resolveLightningEndpoint } from "@iris/svelte-ui/tips";
 import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
-import { buildLiveActivityTemplate, isLiveUuid } from "@iris/live/activity";
-import { canPublishLiveGateway, liveGatewayUrls } from "@iris/live/gatewayConfig";
-import { LiveVideoIndex } from "@iris/live/videoIndex";
-import { LiveRecordingFile } from "@iris/live/recordingFile";
-import { LiveVideoPlayback, liveVideoSnapshot } from "@iris/live/playback";
-import { HashtreeLiveBroadcast } from "@iris/live/broadcast";
 
 const values = new Map();
 const store = createContactMemoryStore({
@@ -419,24 +364,6 @@ if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
     || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")) {
     throw new Error("nostr-content/svelte-ui new modules runtime mismatch");
 }
-if (!isLiveUuid("12345678-1234-4234-8234-123456789abc")
-    || !canPublishLiveGateway(["wss://relay.damus.io"], [{ url: "https://upload.iris.to", write: true }])
-    || !liveGatewayUrls("https://games.iris.to", "a".repeat(64), "12345678-1234-4234-8234-123456789abc").streaming.endsWith("/index.m3u8")
-    || buildLiveActivityTemplate({
-        id: "12345678-1234-4234-8234-123456789abc",
-        pubkey: "a".repeat(64),
-        title: "Live",
-        watchUrl: "https://games.iris.to/#watch=" + "a".repeat(64) + ".12345678-1234-4234-8234-123456789abc",
-        startedAtMs: 1_700_000_000_000,
-        createdAtSec: 1_700_000_001,
-    }).kind !== 30311
-    || typeof LiveVideoIndex !== "function"
-    || typeof LiveRecordingFile !== "function"
-    || typeof LiveVideoPlayback !== "function"
-    || typeof liveVideoSnapshot !== "function"
-    || typeof HashtreeLiveBroadcast !== "function") {
-    throw new Error("live runtime mismatch");
-}
 `,
 );
 
@@ -458,7 +385,7 @@ try {
         stdio: "inherit",
     });
     process.stdout.write(
-        `Packed NodeNext consumer passed: ${basename(identity)}, ${basename(wallet)}, ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(svelteUi)}, ${basename(live)}, ${basename(releaseTools)}\n`,
+        `Packed NodeNext consumer passed: ${basename(identity)}, ${basename(wallet)}, ${basename(profileEvents)}, ${basename(nostrContent)}, ${basename(svelteUi)}, ${basename(releaseTools)}\n`,
     );
     if (process.env.IRIS_KIT_KEEP_CONSUMER !== "1") rmSync(fixtureDir, { recursive: true, force: true });
 } catch (error) {

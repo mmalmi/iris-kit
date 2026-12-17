@@ -11,7 +11,6 @@ const runtimePackages = [
   { dir: 'profile-events', build: true },
   { dir: 'nostr-content', build: true },
   { dir: 'hashtree-app' },
-  { dir: 'live', build: true },
   { dir: 'svelte-ui', build: true },
   { dir: 'release-tools' },
 ];

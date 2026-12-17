@@ -52,15 +52,6 @@ importers:
         specifier: 8.22.0
         version: 8.22.0
 
-  packages/live:
-    devDependencies:
-      '@hashtree/core':
-        specifier: https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz
-        version: https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
-
   packages/nostr-content:
     devDependencies:
       nostr-tools:
