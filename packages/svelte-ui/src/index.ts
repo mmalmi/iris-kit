@@ -1,5 +1,21 @@
 export { default as PublicProfileEditor } from './PublicProfileEditor.svelte';
 export { default as AccountSwitcher } from './AccountSwitcher.svelte';
+export { default as SignInModal } from './SignInModal.svelte';
+export {
+  SECRET_KEY_NAME_ERROR,
+  classifyImmediateKeyInput,
+  containsSecretKey,
+  isImmediateKeyInput,
+  isValidHexKey,
+  isValidNpub,
+  isValidNsec,
+  sanitizeAuthErrorMessage,
+  validateProfileNameInput,
+  type ClassifyImmediateKeyOptions,
+  type ImmediateKeyKind,
+  type SignInModalMode,
+  type SignInModalQuickAccount,
+} from './authInput';
 export { default as ProfileSettings } from './ProfileSettings.svelte';
 export { default as Avatar } from './Avatar.svelte';
 export { default as AvatarGroup } from './AvatarGroup.svelte';
@@ -195,6 +211,7 @@ export {
   identityRecoveryRequestHasInput,
   normalizeIdentityCreateRequest,
   normalizeIdentityRecoveryRequest,
+  shouldAutoSubmitRecoveryNsec,
   type IdentityCreateRequest,
   type IdentityRecoveryMethod,
   type IdentityRecoveryMethodOption,

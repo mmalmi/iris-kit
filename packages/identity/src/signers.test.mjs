@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as nip19 from 'nostr-tools/nip19';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { parseAccountKeyInput } from './signers.ts';
+import { SECRET_KEY_NAME_ERROR, containsSecretKey, parseAccountKeyInput } from './signers.ts';
 
 test('parseAccountKeyInput parses nsec, npub, nprofile, nostr: URIs, and hex keys', () => {
   const sk = generateSecretKey();
@@ -53,4 +53,12 @@ test('parseAccountKeyInput parses nsec, npub, nprofile, nostr: URIs, and hex key
   assert.equal(parseAccountKeyInput('not-a-key'), null);
   assert.equal(parseAccountKeyInput(''), null);
   assert.equal(parseAccountKeyInput('0'.repeat(64), { hexMode: 'secret' }), null);
+
+  assert.equal(containsSecretKey(nsec), true);
+  assert.equal(containsSecretKey(`nostr:${nsec}`), true);
+  assert.equal(containsSecretKey('ncryptsec1example'), true);
+  assert.equal(containsSecretKey(skHex), true);
+  assert.equal(containsSecretKey(npub), false);
+  assert.equal(containsSecretKey('Alice'), false);
+  assert.match(SECRET_KEY_NAME_ERROR, /not a secret key/i);
 });

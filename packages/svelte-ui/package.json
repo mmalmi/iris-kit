@@ -1,6 +1,6 @@
 {
   "name": "@iris/svelte-ui",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -29,6 +29,14 @@
     "./AccountSwitcher.svelte": {
       "svelte": "./src/AccountSwitcher.svelte",
       "default": "./src/AccountSwitcher.svelte"
+    },
+    "./SignInModal.svelte": {
+      "svelte": "./src/SignInModal.svelte",
+      "default": "./src/SignInModal.svelte"
+    },
+    "./authInput": {
+      "types": "./src/authInput.ts",
+      "default": "./dist/authInput.js"
     },
     "./ProfileSettings.svelte": {
       "svelte": "./src/ProfileSettings.svelte",
@@ -92,7 +100,7 @@
     },
     "./identityRecovery": {
       "types": "./src/identityRecovery.ts",
-      "default": "./src/identityRecovery.ts"
+      "default": "./dist/identityRecovery.js"
     },
     "./identityBootstrap": {
       "types": "./src/identityBootstrap.ts",

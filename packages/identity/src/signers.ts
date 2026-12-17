@@ -4,6 +4,20 @@ import { finalizeEvent, getPublicKey, verifyEvent, type Event, type EventTemplat
 import { privateKeyFromSeedWords, validateWords } from 'nostr-tools/nip06';
 import { normalizeHexPubkey } from './profile.ts';
 
+const SECRET_KEY_BECH32_RE = /(?:nsec1|ncryptsec1)/i;
+const SECRET_KEY_HEX_TOKEN_RE = /(?:^|\s)[0-9a-f]{64}(?:\s|$)/i;
+
+export const SECRET_KEY_NAME_ERROR = 'Enter a public name, not a secret key. Use Sign in instead.';
+
+/**
+ * Returns true if `value` contains secret key material (`nsec1…`, `ncryptsec1…`,
+ * or a standalone 64-character hex key) that must never enter a public name field.
+ */
+export function containsSecretKey(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  return SECRET_KEY_BECH32_RE.test(value) || SECRET_KEY_HEX_TOKEN_RE.test(value);
+}
+
 export type Awaitable<T> = T | Promise<T>;
 
 export interface NostrIdentityEventSigner {

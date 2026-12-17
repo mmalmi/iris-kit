@@ -1,4 +1,5 @@
 import { pairBrowserSigner } from '../../../packages/identity/src/browserSigner.ts';
+import { isImmediateKeyInput } from '../../../packages/svelte-ui/src/authInput.ts';
 import { getMinidenticonUri } from '../../../packages/svelte-ui/src/minidenticon.ts';
 import { generateImgProxyUrl } from '../../../packages/svelte-ui/src/imgproxy.ts';
 import { coolName } from '../../../packages/svelte-ui/src/profile.ts';
@@ -354,8 +355,30 @@ async function render(options?: { focusPubkey?: string; added?: boolean }): Prom
   }
 }
 
+let importingNsec = false;
+let attemptedImportNsec = '';
+
+async function runImportNsec(rawValue: string): Promise<void> {
+  const trimmed = rawValue.trim();
+  if (!trimmed || importingNsec) return;
+  importingNsec = true;
+  importErrorEl.textContent = '';
+  try {
+    const imported = await vault.importNsec(trimmed);
+    importNsecInput.value = '';
+    attemptedImportNsec = '';
+    setStatus(`Added ${resolveIdentityDisplayName(imported)}.`);
+    await render({ added: true, focusPubkey: imported.pubkey });
+  } catch (error) {
+    importErrorEl.textContent = error instanceof Error ? error.message : 'Could not import secret key.';
+  } finally {
+    importingNsec = false;
+  }
+}
+
 addAccount.addEventListener('toggle', () => {
   if (addAccount.open) return;
+  attemptedImportNsec = '';
   importForm.reset();
   remoteForm?.reset();
   importErrorEl.textContent = '';
@@ -363,17 +386,24 @@ addAccount.addEventListener('toggle', () => {
   extensionErrorEl.textContent = '';
 });
 
+importNsecInput.addEventListener('input', () => {
+  const val = importNsecInput.value;
+  const trimmed = val.trim();
+  importErrorEl.textContent = '';
+  if (trimmed !== attemptedImportNsec) {
+    attemptedImportNsec = '';
+  }
+  if (!trimmed || importingNsec || trimmed === attemptedImportNsec) return;
+  if (isImmediateKeyInput(trimmed, { allowPublicKey: false, allowHexKey: true })) {
+    attemptedImportNsec = trimmed;
+    void runImportNsec(trimmed);
+  }
+});
+
 importForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  importErrorEl.textContent = '';
-  try {
-    const imported = await vault.importNsec(importNsecInput.value);
-    importNsecInput.value = '';
-    setStatus(`Added ${resolveIdentityDisplayName(imported)}.`);
-    await render({ added: true, focusPubkey: imported.pubkey });
-  } catch (error) {
-    importErrorEl.textContent = error instanceof Error ? error.message : 'Could not import secret key.';
-  }
+  attemptedImportNsec = importNsecInput.value.trim();
+  await runImportNsec(importNsecInput.value);
 });
 
 remoteForm?.addEventListener('submit', async (event) => {

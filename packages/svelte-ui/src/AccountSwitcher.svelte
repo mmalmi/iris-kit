@@ -20,6 +20,7 @@
   import type { Snippet } from 'svelte';
   import type { HTMLInputAttributes } from 'svelte/elements';
   import Avatar from './Avatar.svelte';
+  import { classifyImmediateKeyInput } from './authInput';
   import { coolName } from './profile';
   import { sanitizeSafeHref } from './safeHref';
 
@@ -29,6 +30,10 @@
     inputLabel?: string;
     inputType?: 'text' | 'password';
     inputHelp?: string;
+    autoSubmitKey?: boolean;
+    allowPublicKey?: boolean;
+    allowHexKey?: boolean;
+    hexMode?: 'secret' | 'public';
     addLabel?: string;
     addToggleLabel?: string;
     addFormTitle?: string;
@@ -66,6 +71,10 @@
     inputLabel = 'Add profile',
     inputType = 'text',
     inputHelp = '',
+    autoSubmitKey = undefined,
+    allowPublicKey = false,
+    allowHexKey = true,
+    hexMode = undefined,
     addLabel = 'Add',
     addToggleLabel = 'Add with key',
     addFormTitle = '',
@@ -104,7 +113,11 @@
   let confirmingRemoveId = $state<string | null>(null);
   let removingId = $state<string | null>(null);
   let removeError = $state('');
+  let submittingImmediate = $state(false);
+  let attemptedAutoKey = '';
 
+  let effectiveAddBusy = $derived(addBusy || submittingImmediate);
+  let effectiveAutoSubmitKey = $derived(autoSubmitKey ?? inputType === 'password');
   let describedBy = $derived(
     [inputHelp ? helpId : '', error ? errorId : ''].filter(Boolean).join(' ') || undefined,
   );
@@ -121,24 +134,63 @@
     return coolName(account.avatarKey ?? account.id);
   }
 
+  async function submitValue(value: string): Promise<void> {
+    if (effectiveAddBusy) return;
+    submittingImmediate = true;
+    try {
+      const result = await onAdd?.(value);
+      if (result === true) {
+        attemptedAutoKey = '';
+        if (addFormCollapsible) {
+          addFormOpen = false;
+        }
+      }
+    } finally {
+      submittingImmediate = false;
+    }
+  }
+
+  function maybeAutoSubmitKey(value: string): void {
+    if (!effectiveAutoSubmitKey || effectiveAddBusy || !onAdd) return;
+    if (addFormCollapsible && !addFormOpen) return;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === attemptedAutoKey) return;
+    if (!classifyImmediateKeyInput(trimmed, { allowPublicKey, allowHexKey, hexMode })) return;
+    attemptedAutoKey = trimmed;
+    void submitValue(trimmed);
+  }
+
   function handleInput(event: Event): void {
-    onInput?.((event.currentTarget as HTMLInputElement).value);
+    const val = (event.currentTarget as HTMLInputElement).value;
+    if (val.trim() !== attemptedAutoKey) {
+      attemptedAutoKey = '';
+    }
+    onInput?.(val);
+    maybeAutoSubmitKey(val);
   }
 
   async function handleSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (addBusy) return;
+    if (effectiveAddBusy) return;
     const input = (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>('input');
-    const result = await onAdd?.(input?.value ?? inputValue);
-    if (addFormCollapsible && result === true) {
-      addFormOpen = false;
-    }
+    const value = input?.value ?? inputValue;
+    attemptedAutoKey = value.trim();
+    await submitValue(value);
   }
 
   function handleCancelAdd(): void {
+    attemptedAutoKey = '';
     addFormOpen = false;
     onCancelAdd?.();
   }
+
+  $effect(() => {
+    if (inputValue) {
+      maybeAutoSubmitKey(inputValue);
+    } else {
+      attemptedAutoKey = '';
+    }
+  });
 
   function handleRemoveTrigger(account: AccountSwitcherAccount): void {
     if (removingId) return;
@@ -181,13 +233,13 @@
           {autocomplete}
           autocapitalize="none"
           spellcheck="false"
-          disabled={addBusy}
+          disabled={effectiveAddBusy}
           aria-invalid={error ? 'true' : undefined}
           aria-describedby={describedBy}
           oninput={handleInput}
         />
       </label>
-      <button type="submit" disabled={addBusy}>{addLabel}</button>
+      <button type="submit" disabled={effectiveAddBusy}>{addLabel}</button>
     </form>
 
     {#if inputHelp}
@@ -351,7 +403,7 @@
                 {autocomplete}
                 autocapitalize="none"
                 spellcheck="false"
-                disabled={addBusy}
+                disabled={effectiveAddBusy}
                 aria-invalid={error ? 'true' : undefined}
                 aria-describedby={describedBy}
                 data-testid="account-key-input"
@@ -365,8 +417,8 @@
               <p class="field-error" id={errorId} role="alert">{error}</p>
             {/if}
             <div class="account-add-card-actions">
-              <button type="button" class="account-action-button" disabled={addBusy} onclick={handleCancelAdd}>Cancel</button>
-              <button type="submit" class="account-action-button primary" disabled={addBusy} data-testid="submit-account-key">{addLabel}</button>
+              <button type="button" class="account-action-button" disabled={effectiveAddBusy} onclick={handleCancelAdd}>Cancel</button>
+              <button type="submit" class="account-action-button primary" disabled={effectiveAddBusy} data-testid="submit-account-key">{addLabel}</button>
             </div>
           </form>
         {:else}

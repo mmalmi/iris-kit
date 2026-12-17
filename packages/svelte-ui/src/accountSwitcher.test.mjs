@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { compile } from 'svelte/compiler';
 
 const switcherSource = readFileSync(new URL('./AccountSwitcher.svelte', import.meta.url), 'utf8');
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -31,5 +32,9 @@ test('AccountSwitcher defaults to an add-profile label and allows custom labels'
   assert.match(switcherSource, /Current/);
   assert.match(switcherSource, /coolName\(/);
   assert.match(switcherSource, /displayedActionError/);
+  assert.match(switcherSource, /classifyImmediateKeyInput/);
+  assert.match(switcherSource, /effectiveAutoSubmitKey/);
   assert.doesNotMatch(switcherSource, /placeholder=/);
+  const compiled = compile(switcherSource, { filename: 'AccountSwitcher.svelte', runes: true });
+  assert.ok(compiled.js.code.length > 0);
 });

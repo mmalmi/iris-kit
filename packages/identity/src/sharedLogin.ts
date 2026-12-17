@@ -281,10 +281,18 @@ export function normalizeSharedLoginPubkey(value: unknown): string | null {
   return HEX_PUBKEY_PATTERN.test(trimmed) ? trimmed : null;
 }
 
+const SHARED_LOGIN_SECRET_KEY_BECH32_RE = /(?:nsec1|ncryptsec1)/i;
+const SHARED_LOGIN_SECRET_KEY_HEX_TOKEN_RE = /(?:^|\s)[0-9a-f]{64}(?:\s|$)/i;
+
+function containsSecretKeyInSharedLoginName(value: string): boolean {
+  return SHARED_LOGIN_SECRET_KEY_BECH32_RE.test(value) || SHARED_LOGIN_SECRET_KEY_HEX_TOKEN_RE.test(value);
+}
+
 export function normalizeSharedLoginName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
-  return trimmed.length > 0 ? trimmed : undefined;
+  if (!trimmed || containsSecretKeyInSharedLoginName(trimmed)) return undefined;
+  return trimmed;
 }
 
 export function normalizeSharedLoginMethod(value: unknown): SharedLoginAccountMethod {
@@ -1717,6 +1725,9 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
     },
 
     async createAccount(optionsArg = {}): Promise<SharedLoginAccount> {
+      if (typeof optionsArg.name === 'string' && containsSecretKeyInSharedLoginName(optionsArg.name)) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Profile name cannot contain a secret key.');
+      }
       const name = normalizeSharedLoginName(optionsArg.name);
       const signupRequestId = normalizeSignupRequestId(optionsArg.signupRequestId);
       const result = await request(
@@ -3193,6 +3204,9 @@ export function createSharedLoginVault(
     },
 
     async createIdentity(createOptions = {}): Promise<SharedLoginAccount> {
+      if (typeof createOptions.name === 'string' && containsSecretKeyInSharedLoginName(createOptions.name)) {
+        throw new SharedLoginError('INVALID_REQUEST', 'Profile name cannot contain a secret key.');
+      }
       const name = normalizeSharedLoginName(createOptions.name);
       const signupRequestId = normalizeSignupRequestId(createOptions.signupRequestId);
       const createdByOrigin = createOptions.createdByOrigin;

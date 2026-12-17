@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { compile } from 'svelte/compiler';
 import {
   IDENTITY_RECOVERY_METHODS,
   identityRecoveryRequestHasInput,
   normalizeIdentityCreateRequest,
   normalizeIdentityRecoveryRequest,
-} from './identityRecovery.ts';
+  shouldAutoSubmitRecoveryNsec,
+} from '../dist/identityRecovery.js';
 
 const panelSource = readFileSync(new URL('./IdentityRecoveryPanel.svelte', import.meta.url), 'utf8');
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -46,12 +48,40 @@ test('identity recovery methods cover supported recovery options', () => {
   assert.match(panelSource, /selected = null/);
 });
 
-test('identity create requests normalize optional profile names', () => {
+test('identity create requests normalize optional profile names and reject secret keys', () => {
   assert.deepEqual(normalizeIdentityCreateRequest({ name: '  Ada Lovelace  ' }), {
     name: 'Ada Lovelace',
   });
   assert.deepEqual(normalizeIdentityCreateRequest({ name: '   ' }), {});
   assert.deepEqual(normalizeIdentityCreateRequest(), {});
+  assert.throws(
+    () => normalizeIdentityCreateRequest({ name: 'nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9' }),
+    /not a secret key/i,
+  );
+  assert.throws(
+    () => normalizeIdentityCreateRequest({ name: 'ncryptsec1qgg9947rlpvke7h2' }),
+    /not a secret key/i,
+  );
+  assert.throws(
+    () => normalizeIdentityCreateRequest({ name: 'ab'.repeat(32) }),
+    /not a secret key/i,
+  );
+  assert.match(panelSource, /onpaste=\{handleCreateNamePaste\}/);
+  assert.match(panelSource, /oninput=\{handleCreateNameInput\}/);
+  assert.match(panelSource, /shouldAutoSubmitRecoveryNsec/);
+  assert.equal(
+    shouldAutoSubmitRecoveryNsec({
+      method: 'nsec',
+      nsec: 'nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoSubmitRecoveryNsec({ method: 'nsec', nsec: 'nsec1short' }),
+    false,
+  );
+  const compiled = compile(panelSource, { filename: 'IdentityRecoveryPanel.svelte', runes: true });
+  assert.ok(compiled.js.code.length > 0);
 });
 
 test('IdentityRecoveryPanel can hide the optional NIP-46 relay input', () => {

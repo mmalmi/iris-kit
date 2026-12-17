@@ -17,6 +17,8 @@ try {
     import { extractEntryModuleSrc, installChunkRecovery, reloadOnControllerChange } from '@iris/svelte-ui/chunkRecovery';
     import { normalizeHashtreeIndexRef, hashtreeIndexStatusLabel } from '@iris/svelte-ui/hashtreeIndexSettings';
     import { getPublishableWriteBlossomUrls, partitionDiscoveredBlossomServers } from '@iris/svelte-ui/blossomServersSettings';
+    import { containsSecretKey, isImmediateKeyInput } from '@iris/svelte-ui/authInput';
+    import { normalizeIdentityCreateRequest } from '@iris/svelte-ui/identityRecovery';
     assert.equal(observeContactName(emptyContactMemory(), 'Alice').accepted_name, 'Alice');
     const data = new Map();
     const store = createContactMemoryStore({getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v)});
@@ -38,6 +40,9 @@ try {
       partitionDiscoveredBlossomServers([{ url: 'https://upload.iris.to' }], ['https://my.example.com/']).uniqueDiscovered,
       ['https://my.example.com'],
     );
+    assert.equal(containsSecretKey('nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9'), true);
+    assert.equal(isImmediateKeyInput('nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9'), true);
+    assert.throws(() => normalizeIdentityCreateRequest({ name: 'nsec1test' }), /not a secret key/i);
     console.log('Packed svelte-ui TS subpath imports pass in Node');
   `], {cwd: fixture, stdio: 'inherit'});
 } finally {

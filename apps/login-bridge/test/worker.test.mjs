@@ -164,5 +164,6 @@ test('backup page avoids raw npub/nsec jargon, decorative fluff, reveal toggles,
   assert.ok(script.includes('btn-session'));
   assert.ok(script.includes('coolName(identity.pubkey)'));
   assert.ok(script.includes('getMinidenticonUri('));
+  assert.ok(script.includes('isImmediateKeyInput('));
   assert.equal(script.includes("identity.name || 'Account'"), false);
 });

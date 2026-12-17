@@ -19,6 +19,7 @@ import {
   isDefaultSharedLoginOrigin,
   isSharedLoginEnabled,
   isSharedLoginRemoteSignerSession,
+  normalizeSharedLoginName,
   normalizeSharedLoginRemoteSignerSession,
   parseLocalHtreeAppOrigin,
   parseSharedLoginParam,
@@ -1040,4 +1041,31 @@ test('guest apps can contribute signed account profiles without changing the ses
   }
   assert.equal(profiles.length, 2);
   assert.equal((await client.updateAccountMetadata(pubkey, { name: 'Local alias' })).name, 'Local alias');
+});
+
+test('shared login rejects secret keys passed as profile names', async (t) => {
+  const vault = createMemoryVault();
+  const pair = createMockWindowPair({
+    appOrigin: 'https://social.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    vault,
+  });
+  const client = createSharedLoginClient({ win: pair.appWindow, doc: pair.doc });
+  t.after(() => { client.destroy(); pair.stopHost(); });
+
+  const sk = generateSecretKey();
+  const nsec = nip19.nsecEncode(sk);
+  const skHex = Buffer.from(sk).toString('hex');
+
+  assert.equal(normalizeSharedLoginName(nsec), undefined);
+  assert.equal(normalizeSharedLoginName(`nostr:${nsec}`), undefined);
+  assert.equal(normalizeSharedLoginName('ncryptsec1example'), undefined);
+  assert.equal(normalizeSharedLoginName(skHex), undefined);
+  assert.equal(normalizeSharedLoginName('Alice'), 'Alice');
+
+  await assert.rejects(client.createAccount({ name: nsec }), { code: 'INVALID_REQUEST' });
+  await assert.rejects(client.createAccount({ name: 'nsec1partial' }), { code: 'INVALID_REQUEST' });
+  await assert.rejects(client.createAccount({ name: skHex }), { code: 'INVALID_REQUEST' });
+  await assert.rejects(vault.createIdentity({ name: nsec }), { code: 'INVALID_REQUEST' });
+  assert.equal((await vault.listStoredIdentities()).length, 0);
 });

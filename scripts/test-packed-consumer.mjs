@@ -107,6 +107,12 @@ import {
 } from "@iris/svelte-ui/tips";
 import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
 import {
+    classifyImmediateKeyInput,
+    containsSecretKey,
+    validateProfileNameInput,
+} from "@iris/svelte-ui/authInput";
+import { normalizeIdentityCreateRequest } from "@iris/svelte-ui/identityRecovery";
+import {
     buildSharedLoginFramePolicy,
     createSharedLoginAppHelper,
     DEFAULT_SHARED_LOGIN_BRIDGE_PATH,
@@ -270,8 +276,12 @@ if (resolveLightningEndpoint({ lud16: "alice@example.com" }) !== "https://exampl
     || buildTipRequestTemplate({ recipientPubkey: "a".repeat(64), amountSats: 21, relays: ["wss://relay.damus.io"] }).kind !== 9734
     || summarizeTipReceipts([]).tipCount !== 0
     || formatTipBadge(21, "SAT", null) !== "21 sats"
-    || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")) {
-    throw new Error("svelte-ui tips/qrSvg TS mismatch");
+    || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")
+    || !containsSecretKey("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9")
+    || validateProfileNameInput("Alice") !== null
+    || classifyImmediateKeyInput("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9") !== "secret"
+    || normalizeIdentityCreateRequest({ name: "Alice" }).name !== "Alice") {
+    throw new Error("svelte-ui tips/qrSvg/authInput TS mismatch");
 }
 if (typeof createDenyProxy !== "function" || typeof createIsolatedBrowserFixture !== "function"
     || proxyBypass("https://social.iris.to") !== "127.0.0.1,localhost,[::1],https://social.iris.to:443") {
@@ -309,6 +319,8 @@ import { coolName } from "@iris/svelte-ui/profile";
 import { convertSats, createExchangeRateClient, formatZapAmount } from "@iris/svelte-ui/exchangeRates";
 import { buildTipRequestTemplate, formatTipBadge, resolveLightningEndpoint } from "@iris/svelte-ui/tips";
 import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
+import { classifyImmediateKeyInput, containsSecretKey } from "@iris/svelte-ui/authInput";
+import { normalizeIdentityCreateRequest } from "@iris/svelte-ui/identityRecovery";
 
 const values = new Map();
 const store = createContactMemoryStore({
@@ -361,7 +373,10 @@ if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
     || resolveLightningEndpoint({ lud16: "bob@example.com" }) !== "https://example.com/.well-known/lnurlp/bob"
     || buildTipRequestTemplate({ recipientPubkey: "b".repeat(64), amountSats: 21, relays: [] }).kind !== 9734
     || formatTipBadge(21, "SAT", null) !== "21 sats"
-    || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")) {
+    || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")
+    || !containsSecretKey("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9")
+    || classifyImmediateKeyInput("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9") !== "secret"
+    || normalizeIdentityCreateRequest({ name: "Bob" }).name !== "Bob") {
     throw new Error("nostr-content/svelte-ui new modules runtime mismatch");
 }
 `,

@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { SECRET_KEY_NAME_ERROR, containsSecretKey } from './authInput';
   import {
     IDENTITY_RECOVERY_METHODS,
     identityRecoveryRequestHasInput,
     normalizeIdentityRecoveryRequest,
     normalizeIdentityCreateRequest,
+    shouldAutoSubmitRecoveryNsec,
     type IdentityCreateRequest,
     type IdentityRecoveryMethod,
     type IdentityRecoveryRequest,
@@ -80,6 +82,7 @@
   let nip46Connection = $state('');
   let nip46Relay = $state('');
   let createNewName = $state('');
+  let localCreateError = $state('');
   let submittingImmediate = $state(false);
   let creatingImmediate = $state(false);
   let appliedInitialRequestKey = '';
@@ -101,8 +104,12 @@
 
   const errorId = `iris-identity-recovery-${Math.random().toString(36).slice(2)}-error`;
   const effectiveCreateNewBusy = $derived(createNewBusy || creatingImmediate);
-  const createNewRequest = $derived(normalizeIdentityCreateRequest({ name: createNewName }));
+  const createNewNameHasSecret = $derived(containsSecretKey(createNewName));
+  const createNewRequest = $derived(
+    createNewNameHasSecret ? {} : normalizeIdentityCreateRequest({ name: createNewName }),
+  );
   const createNewNameMissing = $derived(showCreateNewName && createNewNameRequired && !createNewRequest.name);
+  const displayedCreateError = $derived(localCreateError || error);
   const effectiveDisabled = $derived(disabled || submittingImmediate || effectiveCreateNewBusy);
   const canCreateNew = $derived(
     Boolean(onCreateNew)
@@ -176,9 +183,12 @@
 
   $effect(() => {
     const currentRequest = request;
-    if (!currentRequest || !shouldAutoSubmit || effectiveDisabled) return;
+    if (!currentRequest || effectiveDisabled) return;
     if (!identityRecoveryRequestHasInput(currentRequest)) return;
-    if (!shouldAutoSubmit(currentRequest)) return;
+    const autoSubmit = shouldAutoSubmit
+      ? shouldAutoSubmit(currentRequest)
+      : shouldAutoSubmitRecoveryNsec(currentRequest);
+    if (!autoSubmit) return;
     const key = identityRecoveryRequestKey(currentRequest);
     if (key === autoSubmittedRequestKey) return;
 
@@ -215,8 +225,30 @@
   function dismissCreateNew(): void {
     if (effectiveDisabled) return;
     clearSecrets();
+    localCreateError = '';
     selected = null;
     onCreateNewBack?.();
+  }
+
+  function handleCreateNamePaste(event: ClipboardEvent): void {
+    const pasted = event.clipboardData?.getData('text') ?? '';
+    if (containsSecretKey(pasted)) {
+      event.preventDefault();
+      createNewName = '';
+      localCreateError = SECRET_KEY_NAME_ERROR;
+    }
+  }
+
+  function handleCreateNameInput(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    if (containsSecretKey(input.value)) {
+      input.value = '';
+      createNewName = '';
+      localCreateError = SECRET_KEY_NAME_ERROR;
+      return;
+    }
+    createNewName = input.value;
+    localCreateError = '';
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -237,6 +269,12 @@
 
   async function createNew(): Promise<void> {
     if (!canCreateNew || !onCreateNew) return;
+    if (containsSecretKey(createNewName)) {
+      createNewName = '';
+      localCreateError = SECRET_KEY_NAME_ERROR;
+      return;
+    }
+    localCreateError = '';
     creatingImmediate = true;
     try {
       await onCreateNew(createNewRequest);
@@ -310,13 +348,14 @@
             disabled={effectiveDisabled}
             aria-required={createNewNameRequired ? 'true' : undefined}
             data-testid="identity-create-name"
-            oninput={(event) => (createNewName = (event.currentTarget as HTMLInputElement).value)}
+            onpaste={handleCreateNamePaste}
+            oninput={handleCreateNameInput}
           />
         </label>
       {/if}
 
-      {#if error}
-        <p class="field-error" id={errorId}>{error}</p>
+      {#if displayedCreateError}
+        <p class="field-error" id={errorId} role="alert">{displayedCreateError}</p>
       {/if}
 
       {#if onCreateNew}

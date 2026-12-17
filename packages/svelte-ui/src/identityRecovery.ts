@@ -1,3 +1,9 @@
+import {
+  SECRET_KEY_NAME_ERROR,
+  containsSecretKey,
+  isImmediateKeyInput,
+} from './authInput.js';
+
 export type IdentityRecoveryMethod = 'nsec' | 'seed_phrase' | 'nip07' | 'nip46';
 
 export interface IdentityRecoveryMethodOption {
@@ -64,7 +70,16 @@ export function identityRecoveryRequestHasInput(request: IdentityRecoveryRequest
 
 export function normalizeIdentityCreateRequest(request: IdentityCreateRequest = {}): IdentityCreateRequest {
   const name = request.name?.trim() ?? '';
+  if (containsSecretKey(name)) {
+    throw new Error(SECRET_KEY_NAME_ERROR);
+  }
   return name ? { name } : {};
+}
+
+export function shouldAutoSubmitRecoveryNsec(request: IdentityRecoveryRequest): boolean {
+  return request.method === 'nsec'
+    && typeof request.nsec === 'string'
+    && isImmediateKeyInput(request.nsec, { allowPublicKey: false, allowHexKey: true });
 }
 
 function normalizeSeedWords(value: string | undefined): string {
