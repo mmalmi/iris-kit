@@ -90,6 +90,10 @@ import {
     tokenizeNostrContent,
 } from "@iris/nostr-content";
 import {
+    coolName,
+    getProfileDisplayName,
+} from "@iris/svelte-ui/profile";
+import {
     convertSats,
     createExchangeRateClient,
     formatZapAmount,
@@ -255,6 +259,9 @@ if (createReportDraft({ id: "1".repeat(64), pubkey: sampleHex }, "spam", "", 1_7
     || parseBolt11Millisats("invalid") !== null) {
     throw new Error("nostr-content reports/longform/bolt11 TS mismatch");
 }
+if (!coolName("abc") || getProfileDisplayName(null, "abc") !== coolName("abc")) {
+    throw new Error("Expected packed @iris/svelte-ui/profile coolName export");
+}
 if (typeof createExchangeRateClient !== "function" || convertSats(100, "SAT", null) !== 100 || formatZapAmount(21, "SAT", null) !== "21 SAT") {
     throw new Error("svelte-ui exchangeRates TS mismatch");
 }
@@ -297,6 +304,7 @@ import { buildPollEventDraft, parsePollEvent, tallyPollResponses } from "@iris/n
 import { createReportDraft } from "@iris/nostr-content/reports";
 import { getLongformMetadata } from "@iris/nostr-content/longform";
 import { parseBolt11Millisats } from "@iris/nostr-content/bolt11";
+import { coolName } from "@iris/svelte-ui/profile";
 import { convertSats, createExchangeRateClient, formatZapAmount } from "@iris/svelte-ui/exchangeRates";
 import { buildTipRequestTemplate, formatTipBadge, resolveLightningEndpoint } from "@iris/svelte-ui/tips";
 import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
@@ -347,6 +355,7 @@ if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
     || parseBolt11Millisats("invalid") !== null
     || typeof createExchangeRateClient !== "function"
     || convertSats(21, "SAT", null) !== 21
+    || !coolName("abc")
     || formatZapAmount(21, "SAT", null) !== "21 SAT"
     || resolveLightningEndpoint({ lud16: "bob@example.com" }) !== "https://example.com/.well-known/lnurlp/bob"
     || buildTipRequestTemplate({ recipientPubkey: "b".repeat(64), amountSats: 21, relays: [] }).kind !== 9734
