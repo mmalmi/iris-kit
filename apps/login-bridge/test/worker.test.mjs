@@ -141,4 +141,7 @@ test('backup page avoids raw npub/nsec jargon, decorative fluff, reveal toggles,
   assert.ok(script.includes("'Sign out of apps'"));
   assert.equal(script.includes('a.pubkey === activePubkey'), false);
   assert.ok(script.includes('btn-session'));
+  assert.ok(script.includes('coolName(identity.pubkey)'));
+  assert.ok(script.includes('getMinidenticonUri('));
+  assert.equal(script.includes("identity.name || 'Account'"), false);
 });

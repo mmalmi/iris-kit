@@ -10,6 +10,7 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { coolName } from './profile';
   import SettingsGroup from './SettingsGroup.svelte';
   import { sanitizeSafeHref } from './safeHref';
 
@@ -66,7 +67,7 @@
       <ul class="profile-list">
         {#each profiles as profile (profile.id)}
           {@const active = profile.id === activeProfileId}
-          {@const name = profile.name || 'Profile'}
+          {@const name = (profile.name?.trim() && profile.name.trim().toLowerCase() !== 'account' ? profile.name.trim() : '') || coolName(profile.id)}
           <li>
             <div class="profile-row">
               {@render profileAvatar?.(profile)}

@@ -29,5 +29,7 @@ test('AccountSwitcher defaults to an add-profile label and allows custom labels'
   assert.match(switcherSource, /data-testid="account-item"/);
   assert.match(switcherSource, /imgProxy=\{false\}/);
   assert.match(switcherSource, /Current/);
+  assert.match(switcherSource, /coolName\(/);
+  assert.match(switcherSource, /displayedActionError/);
   assert.doesNotMatch(switcherSource, /placeholder=/);
 });

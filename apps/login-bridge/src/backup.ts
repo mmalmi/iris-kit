@@ -1,4 +1,6 @@
 import { pairBrowserSigner } from '../../../packages/identity/src/browserSigner.ts';
+import { getMinidenticonUri } from '../../../packages/svelte-ui/src/minidenticon.ts';
+import { coolName } from '../../../packages/svelte-ui/src/profile.ts';
 import { createBrowserSharedLoginVault } from './vaultStore.ts';
 import {
   encodeSharedLoginNpub,
@@ -127,6 +129,27 @@ function setStatus(message: string): void {
   statusEl.textContent = message;
 }
 
+function resolveIdentityDisplayName(identity: { pubkey: string; name?: string }): string {
+  const explicit = typeof identity.name === 'string' ? identity.name.trim() : '';
+  if (explicit && explicit.toLowerCase() !== 'account') {
+    return explicit;
+  }
+  return coolName(identity.pubkey);
+}
+
+function createIdentityAvatar(pubkey: string): HTMLSpanElement {
+  const wrap = document.createElement('span');
+  wrap.className = 'identity-avatar';
+  wrap.setAttribute('aria-hidden', 'true');
+  const img = document.createElement('img');
+  img.src = getMinidenticonUri(pubkey, 55, 50);
+  img.alt = '';
+  img.width = 30;
+  img.height = 30;
+  wrap.append(img);
+  return wrap;
+}
+
 function methodBadgeLabel(method: SharedLoginAccountMethod): string | null {
   if (method === 'nip46') return 'Remote signer';
   if (method === 'extension') return 'Extension';
@@ -171,10 +194,11 @@ function renderIdentityCard(
 
   const titleWrap = document.createElement('div');
   titleWrap.className = 'identity-title-wrap';
+  titleWrap.append(createIdentityAvatar(identity.pubkey));
 
   const title = document.createElement('div');
   title.className = 'identity-name';
-  title.textContent = identity.name || 'Account';
+  title.textContent = resolveIdentityDisplayName(identity);
   titleWrap.append(title);
 
   const methodLabel = methodBadgeLabel(method);
@@ -323,7 +347,7 @@ importForm.addEventListener('submit', async (event) => {
   try {
     const imported = await vault.importNsec(importNsecInput.value);
     importNsecInput.value = '';
-    setStatus(imported.name ? `Added ${imported.name}.` : 'Account added.');
+    setStatus(`Added ${resolveIdentityDisplayName(imported)}.`);
     await render();
   } catch (error) {
     importErrorEl.textContent = error instanceof Error ? error.message : 'Could not import secret key.';
@@ -361,7 +385,7 @@ remoteForm?.addEventListener('submit', async (event) => {
     const imported = await vault.importRemoteSigner(session);
     remoteBunkerInput.value = '';
     remoteAuthEl.textContent = '';
-    setStatus(imported.name ? `Connected ${imported.name}.` : 'Remote signer connected.');
+    setStatus(`Connected ${resolveIdentityDisplayName(imported)}.`);
     await render();
   } catch (error) {
     remoteAuthEl.textContent = '';
@@ -384,7 +408,7 @@ extensionConnectBtn?.addEventListener('click', async () => {
   try {
     const pubkey = await extension.getPublicKey();
     const account = await vault.registerExtension(pubkey);
-    setStatus(account.name ? `Connected ${account.name}.` : 'Browser extension connected.');
+    setStatus(`Connected ${resolveIdentityDisplayName(account)}.`);
     await render();
   } catch (error) {
     remoteErrorEl.textContent = error instanceof Error ? error.message : 'Could not connect browser extension.';

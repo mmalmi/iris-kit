@@ -1,6 +1,6 @@
 {
   "name": "@iris/svelte-ui",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -57,6 +57,10 @@
     "./Minidenticon.svelte": {
       "svelte": "./src/Minidenticon.svelte",
       "default": "./src/Minidenticon.svelte"
+    },
+    "./minidenticon": {
+      "types": "./src/minidenticon.ts",
+      "default": "./dist/minidenticon.js"
     },
     "./Name.svelte": {
       "svelte": "./src/Name.svelte",

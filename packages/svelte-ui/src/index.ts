@@ -10,6 +10,7 @@ export { default as CopyText } from './CopyText.svelte';
 export { default as IdentityRecoveryPanel } from './IdentityRecoveryPanel.svelte';
 export { default as UserSettingsPanel } from './UserSettingsPanel.svelte';
 export { default as Minidenticon } from './Minidenticon.svelte';
+export { getMinidenticonUri } from './minidenticon';
 export { default as Name } from './Name.svelte';
 export { default as ContactMemoryPanel } from './ContactMemoryPanel.svelte';
 export { default as FavoriteStar } from './FavoriteStar.svelte';

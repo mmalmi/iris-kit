@@ -20,6 +20,7 @@
   import type { Snippet } from 'svelte';
   import type { HTMLInputAttributes } from 'svelte/elements';
   import Avatar from './Avatar.svelte';
+  import { coolName } from './profile';
   import { sanitizeSafeHref } from './safeHref';
 
   interface Props {
@@ -102,13 +103,23 @@
 
   let confirmingRemoveId = $state<string | null>(null);
   let removingId = $state<string | null>(null);
+  let removeError = $state('');
 
   let describedBy = $derived(
     [inputHelp ? helpId : '', error ? errorId : ''].filter(Boolean).join(' ') || undefined,
   );
+  let displayedActionError = $derived(actionError || removeError);
   let hasActionButtons = $derived(
     Boolean(onCreateProfile || (extensionAvailable && onExtensionLogin) || onRemoteSignerLogin || actions),
   );
+
+  function resolveAccountName(account: AccountSwitcherAccount): string {
+    const explicit = typeof account.name === 'string' ? account.name.trim() : '';
+    if (explicit && explicit.toLowerCase() !== 'account') {
+      return explicit;
+    }
+    return coolName(account.avatarKey ?? account.id);
+  }
 
   function handleInput(event: Event): void {
     onInput?.((event.currentTarget as HTMLInputElement).value);
@@ -131,6 +142,7 @@
 
   function handleRemoveTrigger(account: AccountSwitcherAccount): void {
     if (removingId) return;
+    removeError = '';
     if (confirmRemove && confirmingRemoveId !== account.id) {
       confirmingRemoveId = account.id;
       return;
@@ -141,8 +153,13 @@
   async function executeRemove(account: AccountSwitcherAccount): Promise<void> {
     if (removingId) return;
     removingId = account.id;
+    removeError = '';
     try {
       await onRemove?.(account);
+    } catch (err) {
+      removeError = err instanceof Error && err.message.trim()
+        ? err.message.trim()
+        : 'Could not update this profile.';
     } finally {
       removingId = null;
       if (confirmingRemoveId === account.id) {
@@ -186,22 +203,28 @@
       {@const isConfirming = confirmRemove && confirmingRemoveId === account.id}
       {@const isRemoving = removingId === account.id}
       {@const safeManageHref = sanitizeSafeHref(account.manageHref)}
+      {@const displayName = resolveAccountName(account)}
       <div class="account-item-wrap">
-        <div class="account-row" class:active={account.current} data-testid="account-item">
+        <div class="account-row" class:active={account.current} class:confirming={isConfirming} data-testid="account-item">
           <button
             class="account-select-button"
             type="button"
             aria-current={account.current ? 'true' : undefined}
-            onclick={() => !isConfirming && onSelect?.(account)}
+            onclick={() => {
+              if (isConfirming) return;
+              removeError = '';
+              confirmingRemoveId = null;
+              onSelect?.(account);
+            }}
           >
             {#if accountAvatar}
               <span class="account-row-avatar">{@render accountAvatar(account)}</span>
             {:else}
               <Avatar
                 pubkey={account.avatarKey ?? account.id}
-                name={account.name}
+                name={displayName}
                 picture={account.picture}
-                fallbackName={account.name}
+                fallbackName={displayName}
                 size={32}
                 imgProxy={false}
                 loadOriginalIfProxyFails={true}
@@ -213,7 +236,7 @@
                 {#if accountName}
                   {@render accountName(account)}
                 {:else}
-                  {account.name}
+                  {displayName}
                 {/if}
               </strong>
               {#if account.description}
@@ -278,6 +301,10 @@
     {/each}
   </div>
 
+  {#if displayedActionError}
+    <p class="field-error action-error" role="alert">{displayedActionError}</p>
+  {/if}
+
   {#if hasActionButtons || (showAddForm && addFormCollapsible)}
     <div class="account-actions">
       {#if onCreateProfile}
@@ -307,10 +334,6 @@
           data-testid="remote-signer-login"
           onclick={() => void onRemoteSignerLogin?.()}
         >{remoteSignerLabel}</button>
-      {/if}
-
-      {#if actionError}
-        <p class="field-error action-error" role="alert">{actionError}</p>
       {/if}
 
       {#if showAddForm && addFormCollapsible}
@@ -485,22 +508,27 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
-    padding: 5px;
+    padding: 6px;
     border: 1px solid var(--control-border, transparent);
-    border-radius: 999px;
+    border-radius: 16px;
     background: var(--surface, #fff);
+    transition: border-color 140ms ease, background-color 140ms ease;
   }
 
   .account-row.active {
+    border-color: color-mix(in srgb, var(--accent, #007aff) 34%, var(--control-border, transparent));
     background: var(--control-selected-bg, #e8f2ff);
   }
 
   .account-select-button {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
     min-width: 0;
-    min-height: 46px;
-    padding: 4px 12px;
+    min-height: 44px;
+    padding: 4px 10px;
+    border-radius: 12px;
     background: transparent;
     text-align: left;
   }
@@ -567,9 +595,11 @@
   .account-remove-button,
   .account-manage-link {
     padding: 0 12px;
-    min-height: 36px;
-    font-size: 0.84rem;
+    min-height: 34px;
+    font-size: 0.82rem;
+    font-weight: 650;
     color: var(--text-muted, #6e6e73);
+    white-space: nowrap;
   }
 
   .account-remove-button.danger {
