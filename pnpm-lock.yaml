@@ -52,6 +52,15 @@ importers:
         specifier: 8.22.0
         version: 8.22.0
 
+  packages/live:
+    devDependencies:
+      '@hashtree/core':
+        specifier: https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz
+        version: https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   packages/nostr-content:
     devDependencies:
       nostr-tools:
@@ -941,14 +950,14 @@ snapshots:
   '@hashtree/core@0.4.6':
     dependencies:
       '@msgpack/msgpack': 3.1.3
-      '@noble/hashes': 2.4.0
-      '@scure/base': 2.4.0
+      '@noble/hashes': 2.5.0
+      '@scure/base': 2.5.1
 
   '@hashtree/core@https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.66/hashtree-core-0.4.4.tgz':
     dependencies:
       '@msgpack/msgpack': 3.1.3
-      '@noble/hashes': 2.4.0
-      '@scure/base': 2.4.0
+      '@noble/hashes': 2.5.0
+      '@scure/base': 2.5.1
 
   '@hashtree/core@https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz':
     dependencies:

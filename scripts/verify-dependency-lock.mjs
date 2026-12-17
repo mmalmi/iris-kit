@@ -14,6 +14,14 @@ const dependencies = [
       "sha512-TEj6L70hZrOkymftVo08UQSd0HQHz+R7BFYel1XrL/RJTnq2hAmbRYMVSHhCzyh2HPK489hO4GlYwP7Jubqlvg==",
   },
   {
+    packageName: "@hashtree/core",
+    consumer: "@iris/live",
+    consumerManifest: "packages/live/package.json",
+    url: "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-core-0.4.6.tgz",
+    integrity:
+      "sha512-TEj6L70hZrOkymftVo08UQSd0HQHz+R7BFYel1XrL/RJTnq2hAmbRYMVSHhCzyh2HPK489hO4GlYwP7Jubqlvg==",
+  },
+  {
     packageName: "@hashtree/nostr",
     consumer: "@iris/hashtree-app",
     consumerManifest: "packages/hashtree-app/package.json",
