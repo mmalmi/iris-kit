@@ -29,14 +29,6 @@ const dependencies = [
     integrity:
       "sha512-Luq8cfBq2PGxMSfCRIIl84u0wmnxd+lB0igLCYCPGNMa86pcpg/ZTllcPnMd2PzgQ7esg7luswiGqJo05mkPbA==",
   },
-  {
-    packageName: "@fips/core",
-    consumer: "@iris/calls",
-    consumerManifest: "packages/calls/package.json",
-    url: "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.73/fips-core-0.0.68.tgz",
-    integrity:
-      "sha512-jJYhFLNAUEGuz6mgsgQ+NiRdw2hKRcHfsjLSTVDC8TB3y8t4tM/VNeCkurE+C51fVQ/ggGW3UxVgbmImJ9x1jw==",
-  },
 ];
 const runtimeDependencies = [
   {

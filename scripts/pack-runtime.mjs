@@ -10,7 +10,6 @@ const runtimePackages = [
   { dir: 'wallet', build: true },
   { dir: 'profile-events', build: true },
   { dir: 'nostr-content', build: true },
-  { dir: 'calls', build: true },
   { dir: 'hashtree-app' },
   { dir: 'svelte-ui', build: true },
   { dir: 'release-tools' },
