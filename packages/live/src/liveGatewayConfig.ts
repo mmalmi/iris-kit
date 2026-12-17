@@ -31,8 +31,11 @@ export function resolveLiveGatewayOrigin(
   options?: { allowTestOrigin?: boolean },
 ): string | undefined {
   let origin = canPublishLiveGateway(relays, servers) ? defaultOrigin.replace(/\/+$/, '') : undefined;
-  if (options?.allowTestOrigin && typeof globalThis !== 'undefined') {
-    const testOrigin = (globalThis as typeof globalThis & { __testLiveGatewayOrigin?: string }).__testLiveGatewayOrigin;
+  if (options?.allowTestOrigin) {
+    const scope = (typeof window !== 'undefined' ? window : globalThis) as typeof globalThis & {
+      __testLiveGatewayOrigin?: string;
+    };
+    const testOrigin = scope.__testLiveGatewayOrigin;
     if (testOrigin && /^http:\/\/(?:localhost|127\.0\.0\.1)(?::[0-9]+)?$/.test(testOrigin)) {
       origin = testOrigin;
     }

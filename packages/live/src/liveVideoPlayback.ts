@@ -168,7 +168,7 @@ const KEEP_BEHIND_SECONDS = 45;
 
 // Some mobile browsers expose ManagedMediaSource alone.
 export function mediaSourceFor(mimeType: string): typeof MediaSource | undefined {
-  const scope = globalThis as typeof globalThis & {
+  const scope = (typeof window !== 'undefined' ? window : globalThis) as typeof globalThis & {
     MediaSource?: typeof MediaSource;
     ManagedMediaSource?: typeof MediaSource;
   };
