@@ -1,6 +1,8 @@
 import { pairBrowserSigner } from '../../../packages/identity/src/browserSigner.ts';
 import { getMinidenticonUri } from '../../../packages/svelte-ui/src/minidenticon.ts';
+import { generateImgProxyUrl } from '../../../packages/svelte-ui/src/imgproxy.ts';
 import { coolName } from '../../../packages/svelte-ui/src/profile.ts';
+import { PROFILE_PREFIX, readProfile } from './profiles.ts';
 import { createBrowserSharedLoginVault } from './vaultStore.ts';
 import {
   encodeSharedLoginNpub,
@@ -131,7 +133,7 @@ function setStatus(message: string): void {
   statusEl.textContent = message;
 }
 
-function resolveIdentityDisplayName(identity: { pubkey: string; name?: string }): string {
+function fallbackName(identity: { pubkey: string; name?: string }): string {
   const explicit = typeof identity.name === 'string' ? identity.name.trim() : '';
   if (explicit && explicit.toLowerCase() !== 'account') {
     return explicit;
@@ -139,17 +141,45 @@ function resolveIdentityDisplayName(identity: { pubkey: string; name?: string })
   return coolName(identity.pubkey);
 }
 
-function createIdentityAvatar(pubkey: string): HTMLSpanElement {
+function resolveIdentityDisplayName(identity: { pubkey: string; name?: string }): string {
+  return readProfile(identity.pubkey)?.name || fallbackName(identity);
+}
+
+function createIdentityAvatar(pubkey: string, picture?: string): HTMLSpanElement {
   const wrap = document.createElement('span');
   wrap.className = 'identity-avatar';
   wrap.setAttribute('aria-hidden', 'true');
   const img = document.createElement('img');
   img.src = getMinidenticonUri(pubkey, 55, 50);
   img.alt = '';
-  img.width = 30;
-  img.height = 30;
+  img.width = 40;
+  img.height = 40;
   wrap.append(img);
+  if (picture) {
+    void generateImgProxyUrl(picture, { width: 40, height: 40, dpr: 2, square: true }).then(src => {
+      if (!src || !wrap.isConnected) return;
+      const avatar = new Image(40, 40);
+      avatar.alt = '';
+      avatar.crossOrigin = 'anonymous';
+      avatar.referrerPolicy = 'no-referrer';
+      avatar.onload = () => wrap.replaceChildren(avatar);
+      avatar.src = src;
+    });
+  }
   return wrap;
+}
+
+function updateProfile(card: HTMLElement): void {
+  const pubkey = card.dataset.pubkey!;
+  const profile = readProfile(pubkey);
+  const title = card.querySelector<HTMLElement>('.identity-name')!;
+  const name = profile?.name || title.dataset.fallback!;
+  title.textContent = name;
+  title.title = name;
+  card.setAttribute('aria-label', name);
+  const avatar = createIdentityAvatar(pubkey, profile?.picture);
+  card.querySelector('.identity-avatar')?.remove();
+  title.before(avatar);
 }
 
 function formatRemoteRelays(identity: StoredSharedLoginNip46Identity): string {
@@ -187,13 +217,10 @@ function renderIdentityCard(
 
   const profile = document.createElement('div');
   profile.className = 'identity-profile';
-  const name = resolveIdentityDisplayName(identity);
   const title = document.createElement('div');
   title.className = 'identity-name';
-  title.textContent = name;
-  title.title = name;
-  card.setAttribute('aria-label', name);
-  profile.append(createIdentityAvatar(identity.pubkey), title);
+  title.dataset.fallback = fallbackName(identity);
+  profile.append(title);
 
   if (isActive) {
     const active = document.createElement('span');
@@ -202,6 +229,7 @@ function renderIdentityCard(
     profile.append(active);
   }
   card.append(profile);
+  updateProfile(card);
 
   const actions = document.createElement('div');
   actions.className = 'actions';
@@ -430,6 +458,13 @@ if (isFramedWindow()) {
   notice.append(heading, body);
   document.body.replaceChildren(notice);
 } else {
+  window.addEventListener('storage', event => {
+    if (!event.key?.startsWith(PROFILE_PREFIX)) return;
+    const pubkey = event.key.slice(PROFILE_PREFIX.length);
+    for (const card of listEl.querySelectorAll<HTMLElement>('.identity-card')) {
+      if (card.dataset.pubkey === pubkey) updateProfile(card);
+    }
+  });
   window.addEventListener('hashchange', () => {
     setStatus('');
     void render();

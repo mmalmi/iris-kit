@@ -45,6 +45,7 @@ test('/bridge.html (and legacy /bridge) sets explicit pilot frame-ancestors, COE
     assert.ok(csp?.includes('https://market.iris.to'));
     assert.ok(csp?.includes("connect-src wss:"));
     assert.ok(csp?.includes("script-src 'self'"));
+    assert.ok(csp?.includes("img-src 'self' data:;"));
     const ancestorsMatch = csp?.match(/frame-ancestors ([^;]+)/);
     const ancestors = ancestorsMatch?.[1]?.split(/\s+/).filter(Boolean);
     assert.ok(!ancestors?.includes('https://worlds.iris.to'));
@@ -73,6 +74,7 @@ test('/ backup page forbids framing completely and sets COOP same-origin', async
   assert.equal(response.status, 200);
   const csp = response.headers.get('content-security-policy');
   assert.ok(csp?.includes("frame-ancestors 'none'"));
+  assert.ok(csp?.includes("img-src 'self' data: https://imgproxy.iris.to;"));
   assert.equal(response.headers.get('x-frame-options'), 'DENY');
   assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
   assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');

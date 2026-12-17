@@ -266,6 +266,7 @@ a, .btn-session.btn-primary { color: var(--accent); }
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
 }
 
 .identity-name:last-child { grid-row: 1 / span 2; }

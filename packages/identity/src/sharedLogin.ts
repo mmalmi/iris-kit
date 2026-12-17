@@ -836,6 +836,15 @@ export function verifySharedLoginSignedEvent(
   return plain;
 }
 
+function verifyAccountProfile(raw: unknown, pubkey: string): Event {
+  const event = raw as Event;
+  if (event?.kind !== 0 || typeof event.content !== 'string' || event.content.length > 65536
+    || !Number.isSafeInteger(event.created_at) || event.created_at < 0) {
+    throw new SharedLoginError('INVALID_EVENT', 'Expected a signed Nostr profile.');
+  }
+  return verifySharedLoginSignedEvent(event, pubkey, event);
+}
+
 function parseSharedLoginAccount(value: unknown): SharedLoginAccount | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Record<string, unknown>;
@@ -1164,7 +1173,7 @@ export interface SharedLoginClient {
   }): Promise<SharedLoginSession>;
   updateAccountMetadata(
     pubkey: string,
-    metadata: { name?: string },
+    metadata: { name?: string; profileEvent?: Event },
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<SharedLoginAccount>;
   getPublicKey(expectedPubkey: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<string>;
@@ -1850,9 +1859,11 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
         throw new SharedLoginError('INVALID_REQUEST', 'Account pubkey must be 64-char hex.');
       }
       const name = normalizeSharedLoginName(metadata.name);
+      const profileEvent = metadata.profileEvent === undefined
+        ? undefined : verifyAccountProfile(metadata.profileEvent, normalizedPubkey);
       const result = await request(
         'updateAccountMetadata',
-        { pubkey: normalizedPubkey, ...(name ? { name } : {}) },
+        { pubkey: normalizedPubkey, ...(name ? { name } : {}), ...(profileEvent ? { profileEvent } : {}) },
         optionsArg,
       );
       const account = parseSharedLoginAccount(result.account);
@@ -1899,7 +1910,12 @@ export function createSharedLoginClient(options: SharedLoginClientOptions = {}):
             error instanceof Error && error.message ? error.message : 'Browser extension rejected signing request.',
           );
         }
-        return verifySharedLoginSignedEvent(signed, normalizedExpected, sanitizedDraft);
+        const verified = verifySharedLoginSignedEvent(signed, normalizedExpected, sanitizedDraft);
+        // Extension signing happens in the guest, outside the shared signer frame.
+        if (verified.kind === 0) {
+          void client.updateAccountMetadata(normalizedExpected, { profileEvent: verified }).catch(() => {});
+        }
+        return verified;
       }
       const timeoutMs = optionsArg.timeoutMs ?? (method === 'nip46' ? remoteSignerTimeoutMs : requestTimeoutMs);
       const result = await request(
@@ -3642,6 +3658,8 @@ export interface SharedLoginBridgeHostWindow {
 
 export interface SharedLoginBridgeHostOptions {
   vault: SharedLoginVault;
+  /** Best-effort notification of signed kind-0 events for saved accounts. */
+  onProfile?: (event: Event) => void;
   storeBackend?: SharedLoginStoreBackend;
   allowedOrigins?: readonly string[];
   allowedHtreeApps?: readonly string[];
@@ -3650,6 +3668,10 @@ export interface SharedLoginBridgeHostOptions {
 }
 
 export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOptions) {
+  function observeProfile(event: Event): void {
+    try { options.onProfile?.(event); } catch { /* Display caching must not block signing. */ }
+  }
+
   const explicitAllowedOrigins = options.allowedOrigins !== undefined;
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? DEFAULT_SHARED_LOGIN_ALLOWED_ORIGINS).map(normalizeOrigin),
@@ -3870,9 +3892,12 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
           if (typeof params.pubkey !== 'string') {
             throw new SharedLoginError('INVALID_REQUEST', 'Missing pubkey.');
           }
+          const profileEvent = params.profileEvent === undefined
+            ? undefined : verifyAccountProfile(params.profileEvent, params.pubkey);
           const account = await options.vault.updateMetadata(params.pubkey, {
             name: typeof params.name === 'string' ? params.name : undefined,
           });
+          if (profileEvent) observeProfile(profileEvent);
           return {
             response: {
               protocol: SHARED_LOGIN_PROTOCOL,
@@ -3927,6 +3952,7 @@ export function createSharedLoginBridgeHost(options: SharedLoginBridgeHostOption
             params.pubkey,
             params.event as EventTemplate,
           );
+          if (signed.kind === 0) observeProfile(signed);
           return {
             response: {
               protocol: SHARED_LOGIN_PROTOCOL,

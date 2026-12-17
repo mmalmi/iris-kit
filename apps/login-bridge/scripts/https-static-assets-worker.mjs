@@ -63,7 +63,7 @@ function buildCsp(frameAncestors) {
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    frameAncestors === "'none'" ? "img-src 'self' data: https://imgproxy.iris.to" : "img-src 'self' data:",
     "connect-src wss:",
     "object-src 'none'",
     "base-uri 'none'",

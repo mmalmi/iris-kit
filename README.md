@@ -44,6 +44,21 @@ and sign them without numeric conversion. An undefined edit removes the field.
 `formatRawProfileFields` formats the full object for a text editor.
 `compareRawProfileEvents` returns the exact previous and next text in its field changes.
 
+## Shared login profiles
+
+Iris Login remembers the name and picture from signed Nostr kind-0 events for saved accounts.
+It observes edits signed through the bridge automatically. Guests using browser extension signing
+forward those edits through the shared login client. When a guest already has a signed profile
+for the shared account, it can also supply it on discovery or change.
+
+```ts
+await client.updateAccountMetadata(pubkey, { profileEvent: event });
+```
+
+Send the signed event for the account itself. The bridge checks its author and signature.
+The display cache is local to Login and independent of the app’s login session. There is no
+need to query relays on behalf of Login. Failed cache updates should leave the guest usable.
+
 ## Stale-chunk and deploy asset recovery
 
 - `@iris/svelte-ui/chunkRecovery` is a zero-dependency module (`installChunkRecovery`, `loadWithChunkRecovery`, `reloadIfAppUpdated`, `reloadOnControllerChange`) that listens to Vite's `vite:preloadError`, confirms the server actually serves a newer entry script before reloading once per release pair, and replaces sticky service-worker reload flags with a cooldown guard.

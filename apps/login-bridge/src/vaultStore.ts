@@ -1,4 +1,5 @@
 import { restoreBrowserSigner } from '../../../packages/identity/src/browserSigner.ts';
+import { removeProfile } from './profiles.ts';
 import {
   createSharedLoginVault,
   SharedLoginError,
@@ -195,8 +196,16 @@ async function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function createBrowserSharedLoginVault(): SharedLoginVault {
-  return createSharedLoginVault(createBrowserVaultStore(), {
+  const vault = createSharedLoginVault(createBrowserVaultStore(), {
     withLock: withVaultLock,
     createRemoteSigner: (session) => restoreBrowserSigner(session, { onAuth: () => {} }),
   });
+  return {
+    ...vault,
+    async removeIdentity(pubkey) {
+      const removed = await vault.removeIdentity(pubkey);
+      if (removed) removeProfile(pubkey.trim().toLowerCase());
+      return removed;
+    },
+  };
 }

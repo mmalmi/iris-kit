@@ -51,7 +51,7 @@ function createMemoryVault() {
   });
 }
 
-function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, storeBackend, tamperResponse }) {
+function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, storeBackend, tamperResponse, onProfile }) {
   const appListeners = new Set();
   const bridgeListeners = new Set();
   const postedToBridge = [];
@@ -97,6 +97,7 @@ function createMockWindowPair({ appOrigin, signerOrigin, allowedOrigins, vault, 
 
   const host = createSharedLoginBridgeHost({
     vault,
+    onProfile,
     storeBackend,
     allowedOrigins,
     win: iframeWindow,
@@ -720,7 +721,9 @@ test('NIP-07 extension accounts stay hidden from legacy clients, delegate signin
     async writeState(next) { state = structuredClone(next); },
   });
 
+  const receivedProfile = Promise.withResolvers();
   const pair = createMockWindowPair({
+    onProfile: receivedProfile.resolve,
     appOrigin: 'https://social.iris.to',
     signerOrigin: 'https://login.iris.to',
     allowedOrigins: ['https://social.iris.to', 'https://video.iris.to'],
@@ -773,6 +776,9 @@ test('NIP-07 extension accounts stay hidden from legacy clients, delegate signin
   assert.equal(signed.pubkey, extPk);
   assert.equal(verifyEvent(signed), true);
   assert.equal(extSignCalls, 1);
+
+  const profile = await coldClient.signEvent(extPk, { ...draft, kind: 0, content: '{"name":"Ada"}' });
+  assert.equal((await receivedProfile.promise).id, profile.id);
 
   const cipher = await coldClient.nip44Encrypt(extPk, otherPk, 'ext dm');
   assert.equal(await coldClient.nip44Decrypt(extPk, otherPk, cipher), 'ext dm');
@@ -995,4 +1001,43 @@ test('uses /bridge.html without rewrites and scopes same-publisher iris.localhos
     replies.map((entry) => [entry.data.id, entry.targetOrigin, entry.data.ok]),
     [['ok-prod', 'https://torrents.iris.to', true]],
   );
+});
+
+test('guest apps can contribute signed account profiles without changing the session or sharing cached data', async t => {
+  const vault = createMemoryVault();
+  const profiles = [];
+  const pair = createMockWindowPair({
+    appOrigin: 'https://social.iris.to',
+    signerOrigin: 'https://login.iris.to',
+    vault,
+    onProfile: event => profiles.push(event),
+  });
+  const client = createSharedLoginClient({ win: pair.appWindow, doc: pair.doc });
+  t.after(() => { client.destroy(); pair.stopHost(); });
+  const { pubkey } = await client.createAccount({ name: 'Local label' });
+  const draft = { kind: 0, content: '{"display_name":"Iris","picture":"https://example.org/avatar.png"}',
+    created_at: 1700000000, tags: [] };
+  const signed = await client.signEvent(pubkey, draft);
+  assert.equal(profiles[0].id, signed.id);
+  await client.signEvent(pubkey, { ...draft, kind: 1 });
+  assert.equal(profiles.length, 1);
+  await client.signOut();
+  const before = await client.getSession();
+  const event = await vault.signEventForPubkey(pubkey, { ...draft, created_at: draft.created_at + 1 });
+  await client.updateAccountMetadata(pubkey, { profileEvent: { ...event, extra: 'private' } });
+  assert.equal(profiles[1].id, event.id);
+  assert.equal('extra' in pair.postedToBridge.at(-1).data.params.profileEvent, false);
+  assert.deepEqual(await client.getSession(), before);
+  const tampered = { ...event, content: '{}' };
+  await assert.rejects(client.updateAccountMetadata(pubkey, { profileEvent: tampered }), { code: 'INVALID_EVENT' });
+  const different = await client.createAccount();
+  for (const [key, profileEvent] of [[pubkey, tampered], [different.pubkey, event], [pubkey, { ...event, kind: 1 }]]) {
+    const reply = await pair.host.dispatch({
+      protocol: SHARED_LOGIN_PROTOCOL, id: 'bad-profile', method: 'updateAccountMetadata',
+      params: { pubkey: key, profileEvent },
+    }, 'https://social.iris.to');
+    assert.equal(reply.error?.code, 'INVALID_EVENT');
+  }
+  assert.equal(profiles.length, 2);
+  assert.equal((await client.updateAccountMetadata(pubkey, { name: 'Local alias' })).name, 'Local alias');
 });
