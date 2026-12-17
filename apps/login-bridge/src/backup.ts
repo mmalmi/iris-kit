@@ -7,7 +7,6 @@ import {
   normalizeSharedLoginMethod,
   SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   type LocalNip07Extension,
-  type SharedLoginAccountMethod,
   type StoredSharedLoginIdentity,
   type StoredSharedLoginNip46Identity,
   type StoredSharedLoginNsecIdentity,
@@ -30,6 +29,8 @@ type IconName = keyof typeof ICON_PATHS;
 const vault = createBrowserSharedLoginVault();
 const listEl = document.getElementById('identities')!;
 const statusEl = document.getElementById('status')!;
+const addAccount = document.getElementById('add-account') as HTMLDetailsElement;
+const methods = document.getElementById('methods') as HTMLFieldSetElement;
 const importForm = document.getElementById('import-form') as HTMLFormElement;
 const importNsecInput = document.getElementById('import-nsec') as HTMLInputElement;
 const importErrorEl = document.getElementById('import-error')!;
@@ -39,6 +40,7 @@ const remoteConnectBtn = document.getElementById('remote-connect-btn') as HTMLBu
 const remoteAuthEl = document.getElementById('remote-auth');
 const remoteErrorEl = document.getElementById('remote-error');
 const extensionConnectBtn = document.getElementById('extension-connect-btn') as HTMLButtonElement | null;
+const extensionErrorEl = document.getElementById('extension-error')!;
 
 function createIcon(name: IconName): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -150,12 +152,6 @@ function createIdentityAvatar(pubkey: string): HTMLSpanElement {
   return wrap;
 }
 
-function methodBadgeLabel(method: SharedLoginAccountMethod): string | null {
-  if (method === 'nip46') return 'Remote signer';
-  if (method === 'extension') return 'Extension';
-  return null;
-}
-
 function formatRemoteRelays(identity: StoredSharedLoginNip46Identity): string {
   try {
     const url = new URL(identity.remoteSigner.connection);
@@ -189,44 +185,23 @@ function renderIdentityCard(
   card.dataset.pubkey = identity.pubkey;
   card.dataset.method = method;
 
-  const top = document.createElement('div');
-  top.className = 'identity-top';
-
-  const titleWrap = document.createElement('div');
-  titleWrap.className = 'identity-title-wrap';
-  titleWrap.append(createIdentityAvatar(identity.pubkey));
-
+  const profile = document.createElement('div');
+  profile.className = 'identity-profile';
+  const name = resolveIdentityDisplayName(identity);
   const title = document.createElement('div');
   title.className = 'identity-name';
-  title.textContent = resolveIdentityDisplayName(identity);
-  titleWrap.append(title);
-
-  const methodLabel = methodBadgeLabel(method);
-  if (methodLabel) {
-    const methodBadge = document.createElement('span');
-    methodBadge.className = 'pill';
-    methodBadge.textContent = methodLabel;
-    titleWrap.append(methodBadge);
-  }
+  title.textContent = name;
+  title.title = name;
+  card.setAttribute('aria-label', name);
+  profile.append(createIdentityAvatar(identity.pubkey), title);
 
   if (isActive) {
-    const activeBadge = document.createElement('span');
-    activeBadge.className = 'pill pill-active';
-    activeBadge.textContent = 'Active';
-    titleWrap.append(activeBadge);
+    const active = document.createElement('span');
+    active.className = 'identity-active';
+    active.textContent = 'Active';
+    profile.append(active);
   }
-
-  top.append(titleWrap);
-
-  if (method === 'nip46') {
-    const relayHost = formatRemoteRelays(identity as StoredSharedLoginNip46Identity);
-    if (relayHost) {
-      const meta = document.createElement('div');
-      meta.className = 'identity-meta';
-      meta.textContent = relayHost;
-      top.append(meta);
-    }
-  }
+  card.append(profile);
 
   const actions = document.createElement('div');
   actions.className = 'actions';
@@ -250,6 +225,20 @@ function renderIdentityCard(
       onError: () => setStatus('Could not copy secret key.'),
     });
     actions.append(copyKeyBtn);
+  } else {
+    const signer = document.createElement('div');
+    signer.className = 'identity-signer';
+    signer.textContent = method === 'nip46' ? 'Remote signer' : 'Extension';
+    if (method === 'nip46') {
+      const relayHost = formatRemoteRelays(identity as StoredSharedLoginNip46Identity);
+      if (relayHost) {
+        const relay = document.createElement('div');
+        relay.textContent = relayHost;
+        relay.title = relayHost;
+        signer.append(relay);
+      }
+    }
+    actions.append(signer);
   }
 
   if (isActive) {
@@ -264,7 +253,7 @@ function renderIdentityCard(
       setStatus('Signed out (accounts kept).');
       await render({ focusPubkey: identity.pubkey });
     });
-    actions.append(signOutBtn);
+    card.append(signOutBtn);
   } else {
     const activateBtn = document.createElement('button');
     activateBtn.type = 'button';
@@ -276,7 +265,7 @@ function renderIdentityCard(
       setStatus('');
       await render({ focusPubkey: identity.pubkey });
     });
-    actions.append(activateBtn);
+    card.append(activateBtn);
   }
 
   const removeBtn = document.createElement('button');
@@ -284,6 +273,7 @@ function renderIdentityCard(
   removeBtn.className = 'btn btn-danger';
   removeBtn.dataset.testid = 'remove-shared-identity';
   setButtonContent(removeBtn, 'trash', method === 'nip46' ? 'Disconnect' : 'Remove');
+  removeBtn.title = removeBtn.textContent;
   removeBtn.addEventListener('click', async () => {
     const confirmMsg = method === 'nsec'
       ? 'Remove this account from this browser? Make sure you have copied your secret key first.'
@@ -299,11 +289,11 @@ function renderIdentityCard(
   });
   actions.append(removeBtn);
 
-  card.append(top, actions);
+  card.append(actions);
   return card;
 }
 
-async function render(options?: { focusPubkey?: string }): Promise<void> {
+async function render(options?: { focusPubkey?: string; added?: boolean }): Promise<void> {
   syncExtensionButton();
   const highlightedNpub = getHighlightedNpub();
   const [identities, session] = await Promise.all([
@@ -311,15 +301,6 @@ async function render(options?: { focusPubkey?: string }): Promise<void> {
     vault.getSession({ includeExtension: true }),
   ]);
   const activePubkey = session.status === 'active' ? (session.activeAccount?.pubkey ?? null) : null;
-
-  if (identities.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'hint';
-    empty.dataset.testid = 'empty-identities';
-    empty.textContent = 'No saved accounts.';
-    listEl.replaceChildren(empty);
-    return;
-  }
 
   const ordered = [...identities].sort((a, b) => {
     const aNpub = encodeSharedLoginNpub(a.pubkey);
@@ -333,13 +314,26 @@ async function render(options?: { focusPubkey?: string }): Promise<void> {
 
   const cards = ordered.map((identity) => renderIdentityCard(identity, highlightedNpub, activePubkey));
   listEl.replaceChildren(...cards);
+  if (highlightedNpub && !listEl.querySelector('.highlighted')) {
+    setStatus('Account not found in this browser.');
+  }
+  if (cards.length === 0 || options?.added) addAccount.open = cards.length === 0;
 
   if (options?.focusPubkey) {
     const selector = `[data-pubkey="${options.focusPubkey}"] .btn-session`;
     const nextBtn = listEl.querySelector<HTMLButtonElement>(selector);
-    nextBtn?.focus({ preventScroll: true });
+    nextBtn?.focus({ preventScroll: !options.added });
   }
 }
+
+addAccount.addEventListener('toggle', () => {
+  if (addAccount.open) return;
+  importForm.reset();
+  remoteForm?.reset();
+  importErrorEl.textContent = '';
+  if (remoteErrorEl) remoteErrorEl.textContent = '';
+  extensionErrorEl.textContent = '';
+});
 
 importForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -348,7 +342,7 @@ importForm.addEventListener('submit', async (event) => {
     const imported = await vault.importNsec(importNsecInput.value);
     importNsecInput.value = '';
     setStatus(`Added ${resolveIdentityDisplayName(imported)}.`);
-    await render();
+    await render({ added: true, focusPubkey: imported.pubkey });
   } catch (error) {
     importErrorEl.textContent = error instanceof Error ? error.message : 'Could not import secret key.';
   }
@@ -361,6 +355,7 @@ remoteForm?.addEventListener('submit', async (event) => {
   if (!bunker) return;
   remoteErrorEl.textContent = '';
   remoteAuthEl.textContent = 'Waiting for signer…';
+  methods.disabled = true;
   remoteConnectBtn.disabled = true;
   remoteBunkerInput.disabled = true;
   try {
@@ -386,22 +381,22 @@ remoteForm?.addEventListener('submit', async (event) => {
     remoteBunkerInput.value = '';
     remoteAuthEl.textContent = '';
     setStatus(`Connected ${resolveIdentityDisplayName(imported)}.`);
-    await render();
+    await render({ added: true, focusPubkey: imported.pubkey });
   } catch (error) {
     remoteAuthEl.textContent = '';
     remoteErrorEl.textContent = error instanceof Error ? error.message : 'Could not connect remote signer.';
   } finally {
+    methods.disabled = false;
     remoteConnectBtn.disabled = false;
     remoteBunkerInput.disabled = false;
   }
 });
 
 extensionConnectBtn?.addEventListener('click', async () => {
-  if (!remoteErrorEl) return;
-  remoteErrorEl.textContent = '';
+  extensionErrorEl.textContent = '';
   const extension = getLocalExtension();
   if (!extension) {
-    remoteErrorEl.textContent = 'No browser extension found.';
+    extensionErrorEl.textContent = 'No browser extension found.';
     return;
   }
   extensionConnectBtn.disabled = true;
@@ -409,9 +404,9 @@ extensionConnectBtn?.addEventListener('click', async () => {
     const pubkey = await extension.getPublicKey();
     const account = await vault.registerExtension(pubkey);
     setStatus(`Connected ${resolveIdentityDisplayName(account)}.`);
-    await render();
+    await render({ added: true, focusPubkey: account.pubkey });
   } catch (error) {
-    remoteErrorEl.textContent = error instanceof Error ? error.message : 'Could not connect browser extension.';
+    extensionErrorEl.textContent = error instanceof Error ? error.message : 'Could not connect browser extension.';
   } finally {
     extensionConnectBtn.disabled = false;
   }
@@ -435,7 +430,10 @@ if (isFramedWindow()) {
   notice.append(heading, body);
   document.body.replaceChildren(notice);
 } else {
-  window.addEventListener('hashchange', () => void render());
+  window.addEventListener('hashchange', () => {
+    setStatus('');
+    void render();
+  });
   window.addEventListener('load', syncExtensionButton);
   window.setTimeout(syncExtensionButton, 500);
 

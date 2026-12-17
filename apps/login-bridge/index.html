@@ -10,53 +10,69 @@
   <body>
     <main class="shell">
       <header class="header">
-        <h1>Iris Login</h1>
+        <h1><img src="./favicon.svg" width="52" height="52" alt="" />Iris Login</h1>
+        <div id="status" class="status" role="status"></div>
       </header>
 
-      <section class="panel" aria-labelledby="identities-heading">
-        <div class="panel-head">
-          <h2 id="identities-heading">Accounts</h2>
-          <div id="status" class="status" role="status" aria-live="polite"></div>
-        </div>
-        <div id="identities" class="identity-list"></div>
-      </section>
+      <section id="identities" aria-label="Accounts"></section>
 
-      <section class="panel" aria-labelledby="add-heading">
-        <h2 id="add-heading">Add account</h2>
+      <details id="add-account">
+        <summary>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+          Add account
+        </summary>
+        <fieldset id="methods" aria-label="Login method">
+          <label>
+            <input type="radio" name="method" value="key" aria-controls="import-form" checked />
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12.65 10a6 6 0 1 0 0 4H17v4h4v-4h2v-4zM7 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/></svg>
+            Secret key
+          </label>
+          <label>
+            <input type="radio" name="method" value="remote" aria-controls="remote-signer-form" />
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v2H4v11h8v3H1v-3h1V6a2 2 0 0 1 2-2Zm12 4h5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Zm0 2v9h5v-9z"/></svg>
+            Remote signer
+          </label>
+        </fieldset>
 
-        <form id="import-form" class="inline-form">
+        <form id="import-form">
           <input
             id="import-nsec"
             type="password"
             aria-label="Secret key"
+            aria-describedby="import-error"
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            placeholder="Secret key"
+            placeholder="Paste secret key"
             required
           />
-          <button type="submit" class="btn btn-primary">Import</button>
+          <div id="import-error" class="error" role="alert"></div>
+          <button type="submit" class="btn btn-primary">Import account</button>
         </form>
-        <div id="import-error" class="error" role="alert"></div>
 
-        <form id="remote-signer-form" class="inline-form">
+        <form id="remote-signer-form">
           <input
             id="remote-bunker"
             type="password"
             aria-label="Remote signer link"
+            aria-describedby="remote-error"
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            placeholder="Remote signer link"
+            placeholder="Paste remote signer link"
             required
           />
-          <button id="remote-connect-btn" type="submit" class="btn">Connect</button>
+          <div id="remote-auth" class="status" role="status"></div>
+          <div id="remote-error" class="error" role="alert"></div>
+          <button id="remote-connect-btn" type="submit" class="btn btn-primary">Connect</button>
         </form>
-        <div id="remote-auth" class="status"></div>
-        <div id="remote-error" class="error" role="alert"></div>
 
-        <button id="extension-connect-btn" type="button" class="btn" hidden>Connect browser extension</button>
-      </section>
+        <button id="extension-connect-btn" type="button" class="btn" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11h-1V5a1 1 0 0 0-1-1h-5V3a2.5 2.5 0 0 0-5 0v1H4a2 2 0 0 0-2 2v4h1a3 3 0 0 1 0 6H2v4a2 2 0 0 0 2 2h4v-1a3 3 0 0 1 6 0v1h4a1 1 0 0 0 1-1v-5h1a2.5 2.5 0 0 0 0-5Z"/></svg>
+          Connect browser extension
+        </button>
+        <div id="extension-error" class="error" role="alert"></div>
+      </details>
     </main>
     <script type="module" src="/src/backup.ts"></script>
   </body>

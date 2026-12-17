@@ -109,6 +109,25 @@ test('recovery form on login.iris.to does not ask for a display name', () => {
   assert.equal(html.includes('id="import-name"'), false);
 });
 
+test('each login method has a separate masked field with its own error message', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [formId, fieldId, errorId] of [
+    ['import-form', 'import-nsec', 'import-error'],
+    ['remote-signer-form', 'remote-bunker', 'remote-error'],
+  ]) {
+    assert.ok(html.includes(`aria-controls="${formId}"`));
+    const form = html.split(`<form id="${formId}"`)[1]?.split('</form>')[0];
+    assert.ok(form);
+    const fields = form.match(/<input\b[^>]*>/g) ?? [];
+    assert.equal(fields.length, 1);
+    assert.ok(fields[0].includes(`id="${fieldId}"`));
+    assert.ok(fields[0].includes('type="password"'));
+    assert.ok(fields[0].includes('autocomplete="off"'));
+    assert.ok(fields[0].includes(`aria-describedby="${errorId}"`));
+    assert.ok(form.includes(`id="${errorId}"`));
+  }
+});
+
 test('backup page avoids raw npub/nsec jargon, decorative fluff, reveal toggles, and ambiguous header sign-out', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const script = readFileSync(new URL('../src/backup.ts', import.meta.url), 'utf8');
