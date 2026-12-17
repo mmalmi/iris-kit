@@ -349,4 +349,9 @@ test('encodeQrMatrix and encodeQrSvgPath produce valid QR symbols for Lightning 
   assert.ok(modalSrc.includes("currency = 'USD'"));
   assert.ok(modalSrc.includes('tip-visibility-anonymous'));
   assert.ok(modalSrc.includes('tip-visibility-direct'));
+  assert.ok(modalSrc.includes('align-items: start;'), 'TipModal backdrop should anchor top edge to prevent vertical shifts');
+  assert.ok(modalSrc.includes('box-sizing: border-box;'), 'TipModal dialog should use border-box sizing');
+  assert.ok(modalSrc.includes('class="iris-tip-avatar"'), 'TipModal should reserve a fixed avatar slot');
+  assert.ok(modalSrc.includes('class="iris-tip-unit-ghost"'), 'TipModal unit toggle should reserve stable width across currencies');
+  assert.ok(modalSrc.includes('Checking Iris Wallet'), 'TipModal should reserve the shared wallet row while balance loads');
 });

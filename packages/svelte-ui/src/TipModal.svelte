@@ -1,5 +1,49 @@
+<script module lang="ts">
+  const walletBalanceCache = new WeakMap<object, Map<string, number>>();
+
+  function readCachedWalletBalance(
+    wallet: { getSelectedWalletId: () => string } | null | undefined,
+  ): number | null {
+    if (!wallet) return null;
+    try {
+      const value = walletBalanceCache.get(wallet)?.get(wallet.getSelectedWalletId());
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeCachedWalletBalance(
+    wallet: { getSelectedWalletId: () => string } | null | undefined,
+    balance: number,
+  ): void {
+    if (!wallet || !Number.isFinite(balance)) return;
+    try {
+      let map = walletBalanceCache.get(wallet);
+      if (!map) {
+        map = new Map<string, number>();
+        walletBalanceCache.set(wallet, map);
+      }
+      map.set(wallet.getSelectedWalletId(), balance);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function isSharedWalletEnabledSafe(
+    wallet: { isEnabled: () => boolean } | null | undefined,
+  ): boolean {
+    if (!wallet) return false;
+    try {
+      return Boolean(wallet.isEnabled());
+    } catch {
+      return false;
+    }
+  }
+</script>
+
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Avatar from './Avatar.svelte';
   import { copyToClipboard } from './clipboard';
   import {
@@ -114,24 +158,87 @@
   const titleId = `iris-tip-title-${Math.random().toString(36).slice(2, 8)}`;
   const rateClient = createExchangeRateClient();
 
+  function formatInitialInput(
+    targetCurrency: ExchangeRateCurrency,
+    defSats: number | null | undefined,
+    currentRates: ExchangeRateSnapshot | ExchangeRateTable | null,
+  ): string {
+    if (!isFiatCurrency(targetCurrency)) {
+      return String(defSats && defSats > 0 ? defSats : DEFAULT_TIP_SATS);
+    }
+    if (defSats && defSats > 0 && currentRates) {
+      const table = 'rates' in currentRates ? currentRates.rates : currentRates;
+      const rate = table[targetCurrency];
+      if (rate && Number.isFinite(rate)) {
+        const fiat = (defSats / 100_000_000) * rate;
+        if (fiat >= 0.01) {
+          return targetCurrency === 'JPY' ? String(Math.round(fiat)) : fiat.toFixed(2).replace(/\.00$/, '');
+        }
+      }
+    }
+    const list = tipPresetsForCurrency(targetCurrency);
+    return String(list[2] ?? list[0] ?? 1);
+  }
+
+  function buildInitialInvoice(
+    initInv: { invoice: string; amountSats: number } | null | undefined,
+    endpoint: string | null,
+    vis: TipVisibility,
+  ): TipInvoiceResult | null {
+    if (!initInv?.invoice) return null;
+    return {
+      invoice: initInv.invoice,
+      amountSats: initInv.amountSats,
+      amountMillisats: initInv.amountSats * 1000,
+      endpointUrl: endpoint ?? '',
+      callbackUrl: '',
+      providerPubkey: null,
+      paymentHash: null,
+      visibility: vis,
+      zapRequest: null,
+    };
+  }
+
+  const initCachedRates = untrack(() => (!rates && isFiatCurrency(currency) ? rateClient.readCachedRates() : null));
+  const initRates = untrack(() => rates ?? initCachedRates);
+  const initPreferSats = untrack(() => Boolean(initialInvoice?.invoice) || !isFiatCurrency(currency));
+  const initVisibility = untrack<TipVisibility>(() =>
+    (signEvent || onPay) ? 'public' : ((signAnonymousEvent || onPay) ? 'anonymous' : 'direct'),
+  );
+  const initSharedEnabled = untrack(() => isSharedWalletEnabledSafe(sharedWallet));
+  const initSharedBalance = untrack(() => (initSharedEnabled ? readCachedWalletBalance(sharedWallet) : null));
+
   let dialogEl = $state<HTMLDivElement | null>(null);
   let returnFocus: HTMLElement | null = null;
-  let loadedRates = $state<ExchangeRateSnapshot | null>(null);
-  let ratesLoading = $state(false);
-  let preferSats = $state(false);
-  let inputAmount = $state<string | number | null>('');
-  let comment = $state('');
-  let visibility = $state<TipVisibility>('public');
+  let loadedRates = $state<ExchangeRateSnapshot | null>(initCachedRates);
+  let ratesLoading = $state(
+    untrack(() => Boolean(open && !rates && isFiatCurrency(currency) && (!initCachedRates || initCachedRates.stale))),
+  );
+  let preferSats = $state(initPreferSats);
+  let inputAmount = $state<string | number | null>(
+    untrack(() => (
+      initialInvoice?.invoice
+        ? String(initialInvoice.amountSats)
+        : formatInitialInput(initPreferSats ? 'SAT' : currency, defaultAmountSats, initRates)
+    )),
+  );
+  let comment = $state(untrack(() => defaultComment));
+  let visibility = $state<TipVisibility>(initVisibility);
   let optionsOpen = $state(false);
   let saveDefault = $state(false);
   let busy = $state(false);
   let error = $state('');
-  let activeInvoice = $state<TipInvoiceResult | null>(null);
+  let activeInvoice = $state<TipInvoiceResult | null>(
+    untrack(() => buildInitialInvoice(initialInvoice, resolveLightningEndpoint(profile), initVisibility)),
+  );
   let paidResult = $state<TipSuccessResult | null>(null);
   let copied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-  let sharedWalletEnabled = $state(false);
-  let sharedWalletBalance = $state<number | null>(null);
+  let sharedWalletEnabled = $state(initSharedEnabled);
+  let sharedWalletBalance = $state<number | null>(initSharedBalance);
+  let sharedWalletLoading = $state(
+    untrack(() => Boolean(open && initSharedEnabled && initSharedBalance === null)),
+  );
   let sharedIntentId = $state('');
   let stopReceiptWatch: (() => void) | null = null;
   let wasOpen = false;
@@ -174,10 +281,12 @@
   });
 
   let primaryAmountText = $derived.by(() => {
-    if (resolvedSats === null) return '';
-    if (usingFiat && parsedInputNumber !== null) {
+    if (parsedInputNumber === null) return '';
+    if (usingFiat) {
+      if (activeRates && resolvedSats === null) return '';
       return formatTipUnit(parsedInputNumber, activeCurrency);
     }
+    if (resolvedSats === null) return '';
     return `${resolvedSats.toLocaleString()} sats`;
   });
 
@@ -238,21 +347,7 @@
   });
 
   function initialInputForCurrency(targetCurrency: ExchangeRateCurrency): string {
-    if (!isFiatCurrency(targetCurrency)) {
-      return String(defaultAmountSats && defaultAmountSats > 0 ? defaultAmountSats : DEFAULT_TIP_SATS);
-    }
-    if (defaultAmountSats && defaultAmountSats > 0 && activeRates) {
-      const table = 'rates' in activeRates ? activeRates.rates : activeRates;
-      const rate = table[targetCurrency];
-      if (rate && Number.isFinite(rate)) {
-        const fiat = (defaultAmountSats / 100_000_000) * rate;
-        if (fiat >= 0.01) {
-          return targetCurrency === 'JPY' ? String(Math.round(fiat)) : fiat.toFixed(2).replace(/\.00$/, '');
-        }
-      }
-    }
-    const list = tipPresetsForCurrency(targetCurrency);
-    return String(list[2] ?? list[0] ?? 1);
+    return formatInitialInput(targetCurrency, defaultAmountSats, activeRates);
   }
 
   function clearWatch(): void {
@@ -283,32 +378,55 @@
     }
   }
 
-  async function loadRatesAndWallet(): Promise<void> {
-    if (!rates && isFiatCurrency(currency)) {
-      const cached = rateClient.readCachedRates();
-      if (cached) loadedRates = cached;
-      if (!cached || cached.stale) {
-        ratesLoading = true;
-        try {
-          const fresh = await rateClient.getRates();
-          if (fresh) loadedRates = fresh;
-        } finally {
-          ratesLoading = false;
-        }
-      }
+  async function loadRates(): Promise<void> {
+    if (rates || !isFiatCurrency(currency)) {
+      ratesLoading = false;
+      return;
     }
-    if (sharedWallet && sharedWallet.isEnabled()) {
-      sharedWalletEnabled = true;
+    const cached = rateClient.readCachedRates();
+    if (cached) loadedRates = cached;
+    if (!cached || cached.stale) {
+      ratesLoading = true;
       try {
-        const snap = await sharedWallet.getClient().getSnapshot(sharedWallet.getSelectedWalletId());
-        if (open) sharedWalletBalance = snap.spendableBits;
-      } catch {
-        if (open) sharedWalletBalance = null;
+        const fresh = await rateClient.getRates();
+        if (open && fresh) loadedRates = fresh;
+      } finally {
+        if (open) ratesLoading = false;
       }
     } else {
-      sharedWalletEnabled = false;
-      sharedWalletBalance = null;
+      ratesLoading = false;
     }
+  }
+
+  async function loadWallet(): Promise<void> {
+    const enabled = isSharedWalletEnabledSafe(sharedWallet);
+    sharedWalletEnabled = enabled;
+    if (sharedWallet && enabled) {
+      const cached = readCachedWalletBalance(sharedWallet);
+      if (cached !== null) {
+        sharedWalletBalance = cached;
+      }
+      sharedWalletLoading = cached === null;
+      try {
+        const snap = await sharedWallet.getClient().getSnapshot(sharedWallet.getSelectedWalletId());
+        if (open) {
+          sharedWalletBalance = snap.spendableBits;
+          writeCachedWalletBalance(sharedWallet, snap.spendableBits);
+        }
+      } catch {
+        if (open && cached === null) sharedWalletBalance = null;
+      } finally {
+        if (open) sharedWalletLoading = false;
+      }
+    } else {
+      sharedWalletBalance = null;
+      sharedWalletLoading = false;
+    }
+  }
+
+  function loadRatesAndWallet(): void {
+    void loadRates();
+    void loadWallet();
   }
 
   function resetOnOpen(): void {
@@ -324,21 +442,25 @@
     visibility = canPublicTip ? 'public' : (canAnonymousTip ? 'anonymous' : 'direct');
     sharedIntentId = '';
 
+    const walletEnabled = isSharedWalletEnabledSafe(sharedWallet);
+    sharedWalletEnabled = walletEnabled;
+    const cachedBalance = walletEnabled ? readCachedWalletBalance(sharedWallet) : null;
+    sharedWalletBalance = cachedBalance;
+    sharedWalletLoading = Boolean(walletEnabled && cachedBalance === null);
+
+    if (!rates && isFiatCurrency(currency)) {
+      const cachedRates = rateClient.readCachedRates();
+      if (cachedRates) loadedRates = cachedRates;
+      ratesLoading = !cachedRates || cachedRates.stale;
+    } else {
+      ratesLoading = false;
+    }
+
     if (initialInvoice?.invoice) {
-      activeInvoice = {
-        invoice: initialInvoice.invoice,
-        amountSats: initialInvoice.amountSats,
-        amountMillisats: initialInvoice.amountSats * 1000,
-        endpointUrl: endpointUrl ?? '',
-        callbackUrl: '',
-        providerPubkey: null,
-        paymentHash: null,
-        visibility,
-        zapRequest: null,
-      };
+      activeInvoice = buildInitialInvoice(initialInvoice, endpointUrl, visibility);
       inputAmount = String(initialInvoice.amountSats);
       preferSats = true;
-      attachReceiptWatch(activeInvoice);
+      if (activeInvoice) attachReceiptWatch(activeInvoice);
     } else {
       activeInvoice = null;
       inputAmount = initialInputForCurrency(preferSats ? 'SAT' : currency);
@@ -347,7 +469,7 @@
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       returnFocus = document.activeElement;
     }
-    void loadRatesAndWallet();
+    loadRatesAndWallet();
     void tick().then(() => dialogEl?.focus({ preventScroll: true }));
   }
 
@@ -493,6 +615,7 @@
           const paid = await payTipWithSharedWallet(sharedWallet, inv.invoice, inv.amountSats, sharedIntentId);
           if (paid.status === 'paid' || paid.status === 'pending') {
             sharedWalletBalance = Math.max(0, sharedWalletBalance - paid.amountBits - paid.feeBits);
+            writeCachedWalletBalance(sharedWallet, sharedWalletBalance);
             const result: TipSuccessResult = {
               amountSats: inv.amountSats,
               comment: trimmedComment,
@@ -534,6 +657,7 @@
       if (paid.status === 'paid' || paid.status === 'pending') {
         if (sharedWalletBalance !== null) {
           sharedWalletBalance = Math.max(0, sharedWalletBalance - paid.amountBits - paid.feeBits);
+          writeCachedWalletBalance(sharedWallet, sharedWalletBalance);
         }
         const result: TipSuccessResult = {
           amountSats: activeInvoice.amountSats,
@@ -621,14 +745,16 @@
       onkeydown={trapFocus}
     >
       <header class="iris-tip-header">
-        <Avatar
-          pubkey={recipientPubkey}
-          profile={profile ?? undefined}
-          name={recipientDisplay}
-          size={40}
-          {imgProxy}
-          {loadOriginalIfProxyFails}
-        />
+        <div class="iris-tip-avatar">
+          <Avatar
+            pubkey={recipientPubkey}
+            profile={profile ?? undefined}
+            name={recipientDisplay}
+            size={40}
+            {imgProxy}
+            {loadOriginalIfProxyFails}
+          />
+        </div>
         <div class="iris-tip-heading">
           <h2 id={titleId} class="iris-tip-title">{verb} {recipientDisplay}</h2>
           {#if targetLabel}
@@ -794,26 +920,31 @@
               bind:value={inputAmount}
               required
             />
-            <div class="iris-tip-unit-side">
+            <span
+              class="iris-tip-hint"
+              data-testid={secondaryHintText ? 'tip-modal-conversion' : undefined}
+            >
               {#if secondaryHintText}
-                <span class="iris-tip-hint" data-testid="tip-modal-conversion">{secondaryHintText}</span>
+                {secondaryHintText}
               {:else if usingFiat && !activeRates}
-                <span class="iris-tip-hint">{ratesLoading ? 'Loading rate…' : 'Rate unavailable'}</span>
+                {ratesLoading ? 'Loading rate…' : 'Rate unavailable'}
               {/if}
-              {#if isFiatCurrency(currency)}
-                <button
-                  type="button"
-                  class="iris-tip-unit-toggle"
-                  data-testid="tip-modal-unit-toggle"
-                  onclick={toggleUnit}
-                  title={`Switch to ${usingFiat ? 'sats' : currency}`}
-                >
-                  {usingFiat ? activeCurrency : 'sats'} ⇄
-                </button>
-              {:else}
-                <span class="iris-tip-unit-static">sats</span>
-              {/if}
-            </div>
+            </span>
+            {#if isFiatCurrency(currency)}
+              <button
+                type="button"
+                class="iris-tip-unit-toggle"
+                data-testid="tip-modal-unit-toggle"
+                onclick={toggleUnit}
+                title={`Switch to ${usingFiat ? 'sats' : currency}`}
+              >
+                <span class="iris-tip-unit-label">{usingFiat ? activeCurrency : 'sats'} ⇄</span>
+                <span class="iris-tip-unit-ghost" aria-hidden="true" data-label={`${currency} ⇄`}></span>
+                <span class="iris-tip-unit-ghost" aria-hidden="true" data-label="sats ⇄"></span>
+              </button>
+            {:else}
+              <span class="iris-tip-unit-static">sats</span>
+            {/if}
           </div>
 
           <label class="iris-tip-note-wrap">
@@ -903,12 +1034,21 @@
             {/if}
           </div>
 
-          {#if sharedWallet && sharedWalletEnabled && sharedWalletBalance !== null && !onPay}
+          {#if sharedWallet && sharedWalletEnabled && !onPay}
             <div class="iris-tip-wallet-bar" data-testid="tip-modal-wallet-bar">
-              <span>Iris Wallet: {sharedBalanceLabel}</span>
-              {#if !canPayWithSharedWallet}
+              {#if sharedWalletBalance !== null}
+                <span class="iris-tip-wallet-balance">Iris Wallet: {sharedBalanceLabel}</span>
+                {#if !canPayWithSharedWallet}
+                  <a href={sharedWallet.getManageUrl()} target="_blank" rel="noopener noreferrer">
+                    Fund wallet ↗
+                  </a>
+                {/if}
+              {:else if sharedWalletLoading}
+                <span class="iris-tip-wallet-balance is-muted">Checking Iris Wallet…</span>
+              {:else}
+                <span class="iris-tip-wallet-balance is-muted">Iris Wallet unavailable</span>
                 <a href={sharedWallet.getManageUrl()} target="_blank" rel="noopener noreferrer">
-                  Fund wallet ↗
+                  Open wallet ↗
                 </a>
               {/if}
             </div>
@@ -940,17 +1080,21 @@
     position: fixed;
     inset: 0;
     z-index: 1200;
+    box-sizing: border-box;
     display: grid;
-    place-items: center;
-    padding: 1rem;
+    align-items: start;
+    justify-items: center;
+    padding: clamp(1rem, 8dvh, 4.5rem) 1rem 1rem;
+    overflow-y: auto;
     background: rgba(0, 0, 0, 0.68);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
   }
 
   .iris-tip-dialog {
+    box-sizing: border-box;
     width: min(26rem, 100%);
-    max-height: calc(100dvh - 2rem);
+    max-height: calc(100dvh - clamp(1rem, 8dvh, 4.5rem) - 1rem);
     overflow-y: auto;
     display: grid;
     gap: 1rem;
@@ -964,10 +1108,29 @@
     font-family: inherit;
   }
 
+  .iris-tip-dialog *,
+  .iris-tip-dialog *::before,
+  .iris-tip-dialog *::after {
+    box-sizing: border-box;
+  }
+
   .iris-tip-header {
+    position: static;
+    inset: auto;
+    pointer-events: auto;
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-height: 40px;
+  }
+
+  .iris-tip-avatar {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--iris-tip-soft, light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.08)));
   }
 
   .iris-tip-heading {
@@ -980,6 +1143,8 @@
     font-size: 1.1rem;
     font-weight: 700;
     line-height: 1.25;
+    letter-spacing: normal;
+    color: inherit;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -988,6 +1153,8 @@
   .iris-tip-subtitle {
     margin: 0.15rem 0 0;
     font-size: 0.82rem;
+    line-height: 1.3;
+    color: inherit;
     opacity: 0.66;
     white-space: nowrap;
     overflow: hidden;
@@ -999,6 +1166,8 @@
     place-items: center;
     width: 2.25rem;
     height: 2.25rem;
+    margin: 0;
+    padding: 0;
     border: 0;
     border-radius: 999px;
     background: transparent;
@@ -1019,6 +1188,7 @@
   .iris-tip-empty {
     display: grid;
     gap: 0.8rem;
+    margin: 0;
   }
 
   .iris-tip-presets {
@@ -1028,7 +1198,12 @@
   }
 
   .iris-tip-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: auto;
     min-height: 2.65rem;
+    margin: 0;
     padding: 0.45rem 0.5rem;
     border: 1px solid transparent;
     border-radius: 0.85rem;
@@ -1037,6 +1212,7 @@
     font: inherit;
     font-size: 0.92rem;
     font-weight: 700;
+    line-height: 1.2;
     font-variant-numeric: tabular-nums;
     cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -1053,8 +1229,11 @@
 
   .iris-tip-amount-field {
     position: relative;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(5.75rem, 34%, 8.5rem) auto;
     align-items: center;
+    gap: 0.45rem;
+    padding-right: 0.6rem;
     border-radius: 0.9rem;
     background: var(--iris-tip-soft, light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.08)));
     border: 1px solid transparent;
@@ -1068,23 +1247,36 @@
   .iris-tip-note-wrap input {
     width: 100%;
     min-width: 0;
+    height: auto;
+    margin: 0;
     border: 0;
     border-radius: 0.9rem;
     background: transparent;
     color: inherit;
     font: inherit;
     font-size: 0.96rem;
+    line-height: 1.3;
     padding: 0.72rem 0.9rem;
     outline: none;
   }
 
   .iris-tip-amount-field input {
+    padding-right: 0.25rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+
+  .iris-tip-amount-field input::-webkit-outer-spin-button,
+  .iris-tip-amount-field input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
   }
 
   .iris-tip-note-wrap {
     display: block;
+    margin: 0;
     border-radius: 0.9rem;
     background: var(--iris-tip-soft, light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.08)));
     border: 1px solid transparent;
@@ -1094,22 +1286,25 @@
     border-color: var(--iris-tip-accent, #f59e0b);
   }
 
-  .iris-tip-unit-side {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    padding-right: 0.6rem;
-    flex: none;
-  }
-
   .iris-tip-hint {
+    display: block;
+    min-width: 0;
+    min-height: 1.25em;
+    line-height: 1.25;
+    text-align: right;
     font-size: 0.8rem;
     opacity: 0.6;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .iris-tip-unit-toggle {
+    display: inline-grid;
+    place-items: center;
+    height: auto;
+    margin: 0;
     padding: 0.3rem 0.55rem;
     border: 1px solid var(--iris-tip-border, light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.14)));
     border-radius: 999px;
@@ -1118,6 +1313,7 @@
     font: inherit;
     font-size: 0.78rem;
     font-weight: 600;
+    line-height: 1.2;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -1126,10 +1322,26 @@
     background: var(--iris-tip-soft-hover, light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.12)));
   }
 
+  .iris-tip-unit-label,
+  .iris-tip-unit-ghost {
+    grid-area: 1 / 1;
+    white-space: nowrap;
+  }
+
+  .iris-tip-unit-ghost {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .iris-tip-unit-ghost::before {
+    content: attr(data-label);
+  }
+
   .iris-tip-unit-static {
     padding-right: 0.35rem;
     font-size: 0.82rem;
     opacity: 0.62;
+    white-space: nowrap;
   }
 
   .iris-tip-options {
@@ -1142,6 +1354,8 @@
     align-items: center;
     gap: 0.3rem;
     width: fit-content;
+    height: auto;
+    margin: 0;
     padding: 0.25rem 0.55rem;
     border: 0;
     border-radius: 999px;
@@ -1151,6 +1365,7 @@
     font: inherit;
     font-size: 0.82rem;
     font-weight: 600;
+    line-height: 1.25;
     cursor: pointer;
   }
 
@@ -1185,6 +1400,11 @@
   }
 
   .iris-tip-segments button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: auto;
+    margin: 0;
     padding: 0.42rem 0.35rem;
     border: 0;
     border-radius: 0.58rem;
@@ -1194,6 +1414,7 @@
     font: inherit;
     font-size: 0.82rem;
     font-weight: 600;
+    line-height: 1.2;
     cursor: pointer;
   }
 
@@ -1210,7 +1431,9 @@
 
   .iris-tip-visibility-desc {
     margin: 0;
+    min-height: 2.8em;
     font-size: 0.8rem;
+    color: inherit;
     opacity: 0.68;
     line-height: 1.4;
   }
@@ -1220,6 +1443,8 @@
     align-items: center;
     gap: 0.45rem;
     width: fit-content;
+    margin: 0;
+    color: inherit;
     font-size: 0.84rem;
     cursor: pointer;
   }
@@ -1227,6 +1452,7 @@
   .iris-tip-checkbox input {
     width: 1rem;
     height: 1rem;
+    margin: 0;
     accent-color: var(--iris-tip-accent, #f59e0b);
   }
 
@@ -1235,12 +1461,28 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
+    min-height: 1.25rem;
+    line-height: 1.25rem;
     font-size: 0.8rem;
     opacity: 0.78;
     padding: 0 0.2rem;
   }
 
+  .iris-tip-wallet-balance {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .iris-tip-wallet-balance.is-muted {
+    opacity: 0.72;
+  }
+
   .iris-tip-wallet-bar a {
+    flex: none;
+    white-space: nowrap;
     color: var(--iris-tip-accent, #f59e0b);
     font-weight: 600;
     text-decoration: none;
@@ -1256,19 +1498,22 @@
     align-items: center;
     justify-content: center;
     gap: 0.45rem;
+    height: auto;
     min-height: 2.85rem;
+    margin: 0;
     padding: 0.6rem 1rem;
     border-radius: 999px;
     font: inherit;
     font-size: 0.94rem;
     font-weight: 700;
+    line-height: 1.2;
     text-decoration: none;
     cursor: pointer;
     transition: opacity 120ms ease, filter 120ms ease;
   }
 
   .iris-tip-primary {
-    border: 0;
+    border: 1px solid transparent;
     background: var(--iris-tip-accent, #f59e0b);
     color: var(--iris-tip-on-accent, #1c1300);
   }
@@ -1296,6 +1541,7 @@
     margin: 0;
     text-align: center;
     font-size: 0.94rem;
+    color: inherit;
   }
 
   .iris-tip-qr-wrap {
@@ -1304,7 +1550,9 @@
   }
 
   .iris-tip-qr-svg {
+    display: block;
     width: min(14.5rem, 100%);
+    aspect-ratio: 1;
     height: auto;
     border-radius: 0.9rem;
     background: #ffffff;
@@ -1321,6 +1569,9 @@
   }
 
   .iris-tip-invoice-raw summary {
+    margin: 0;
+    font-size: inherit;
+    color: inherit;
     cursor: pointer;
     user-select: none;
   }
@@ -1328,7 +1579,8 @@
   .iris-tip-invoice-raw textarea {
     width: 100%;
     box-sizing: border-box;
-    margin-top: 0.45rem;
+    margin: 0.45rem 0 0;
+    min-height: 0;
     padding: 0.55rem 0.65rem;
     border-radius: 0.65rem;
     border: 1px solid var(--iris-tip-border, light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.14)));
@@ -1336,11 +1588,14 @@
     color: inherit;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.72rem;
+    line-height: 1.4;
     resize: none;
   }
 
   .iris-tip-link-btn {
     justify-self: center;
+    height: auto;
+    margin: 0;
     border: 0;
     background: transparent;
     color: inherit;
@@ -1348,6 +1603,7 @@
     font: inherit;
     font-size: 0.84rem;
     font-weight: 600;
+    line-height: 1.25;
     cursor: pointer;
     padding: 0.25rem 0.5rem;
   }
@@ -1375,12 +1631,14 @@
   .iris-tip-success h3 {
     margin: 0;
     font-size: 1.15rem;
+    color: inherit;
   }
 
   .iris-tip-success p,
   .iris-tip-empty p {
     margin: 0;
     font-size: 0.9rem;
+    color: inherit;
     opacity: 0.76;
     line-height: 1.45;
   }
