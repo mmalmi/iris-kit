@@ -61,6 +61,7 @@ test('browser transport fails promptly when relay rejects published event with O
   await once(relay, 'listening');
   t.after(() => { for (const socket of relay.clients) socket.terminate(); relay.close(); });
   const remote = generateSecretKey();
+  let sent = 0;
   relay.on('connection', socket => {
     socket.on('message', raw => {
       const [type, value] = JSON.parse(raw);
@@ -70,6 +71,7 @@ test('browser transport fails promptly when relay rejects published event with O
         return;
       }
       if (type === 'EVENT') {
+        sent += 1;
         socket.send(JSON.stringify(['OK', value.id, false, 'blocked']));
       }
     });
@@ -79,4 +81,64 @@ test('browser transport fails promptly when relay rejects published event with O
   const started = Date.now();
   await assert.rejects(pairBrowserSigner(connection), /Signer request failed/);
   assert.ok(Date.now() - started < 2000, 'should fail promptly instead of waiting for RPC timeout');
+  await new Promise(resolve => setTimeout(resolve, 1_500));
+  assert.equal(sent, 1, 'a refused request is not sent again');
+});
+
+/** A relay with a signer behind it. It logs every frame it receives. */
+async function signerRelay(t, { remote = generateSecretKey(), delay = 0, ok = true, answers = true, approveAfter = 0 } = {}) {
+  const frames = [];
+  const relay = new WebSocketServer({
+    host: '127.0.0.1', port: 0,
+    verifyClient: (_info, allow) => { frames.push('connect'); setTimeout(() => allow(true), delay); },
+  });
+  await once(relay, 'listening');
+  t.after(() => { for (const socket of relay.clients) socket.terminate(); relay.close(); });
+  relay.on('connection', socket => {
+    let subscription;
+    socket.on('message', raw => {
+      const [type, value] = JSON.parse(raw);
+      frames.push(type);
+      if (type === 'REQ') subscription = value;
+      if (type !== 'EVENT') return;
+      if (ok) socket.send(JSON.stringify(['OK', value.id, true, '']));
+      if (!answers) return;
+      const conversation = nip44.v2.utils.getConversationKey(remote, value.pubkey);
+      const { method, id } = JSON.parse(nip44.v2.decrypt(value.content, conversation));
+      const result = method === 'connect' ? 'ack' : method === 'get_public_key' ? getPublicKey(remote) : 'null';
+      const reply = finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', value.pubkey]],
+        content: nip44.v2.encrypt(JSON.stringify({ id, result }), conversation) }, remote);
+      // Relays do not keep replies: one sent before the subscription is lost.
+      setTimeout(() => { if (subscription) socket.send(JSON.stringify(['EVENT', subscription, reply])); }, method === 'connect' ? approveAfter : 0);
+    });
+  });
+  return { frames, remote, url: 'ws://127.0.0.1:' + relay.address().port };
+}
+const bunker = (remote, ...urls) => 'bunker://' + getPublicKey(remote) + '?' + urls.map(url => 'relay=' + encodeURIComponent(url)).join('&') + '&secret=once';
+
+test('listens before each request and sends each one once, also on a relay that connects later', async t => {
+  const fast = await signerRelay(t, { answers: false });
+  const slow = await signerRelay(t, { remote: fast.remote, delay: 300 });
+  const session = await pairBrowserSigner(bunker(fast.remote, 'ws://127.0.0.1:1', fast.url, slow.url));
+  assert.equal(session.pubkey, getPublicKey(fast.remote));
+  for (const { frames } of [fast, slow]) {
+    assert.deepEqual(frames.filter(frame => frame !== 'CLOSE'), ['connect', 'REQ', 'EVENT', 'EVENT', 'EVENT']);
+  }
+});
+
+test('waits for a person to approve, also when the relay never confirms the request', async t => {
+  const { url, remote, frames } = await signerRelay(t, { ok: false, approveAfter: 5_000 });
+  const session = await pairBrowserSigner(bunker(remote, url));
+  assert.equal(session.pubkey, getPublicKey(remote));
+  assert.equal(frames.filter(frame => frame === 'EVENT').length, 3);
+});
+
+test('sends nothing after the request was cancelled while connecting', async t => {
+  const { url, remote, frames } = await signerRelay(t, { delay: 300 });
+  const controller = new AbortController();
+  const pairing = pairBrowserSigner(bunker(remote, url), { signal: controller.signal });
+  setTimeout(() => controller.abort(), 150);
+  await assert.rejects(pairing, { name: 'AbortError' });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.deepEqual(frames, ['connect']);
 });

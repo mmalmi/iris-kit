@@ -72,9 +72,11 @@
     "nostr-tools": "^2.23.5"
   },
   "peerDependencies": {
+    "nostr-pubsub": ">=0.5.55 <0.6.0",
     "nostr-social-graph": "*"
   },
   "devDependencies": {
+    "nostr-pubsub": "https://github.com/mmalmi/nostr-pubsub/releases/download/nostr-pubsub-ts-v0.5.55/nostr-pubsub-0.5.55.tgz",
     "nostr-social-graph": "https://github.com/mmalmi/nostr-social-graph/releases/download/v4.3.1/nostr-social-graph-4.3.1.tgz",
     "ws": "8.22.0"
   }

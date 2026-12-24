@@ -38,6 +38,7 @@ writeFileSync(
                 "@iris/nostr-content": `file:${nostrContent}`,
                 "@iris/svelte-ui": `file:${svelteUi}`,
                 "@iris/release-tools": `file:${releaseTools}`,
+                "nostr-pubsub": "https://github.com/mmalmi/nostr-pubsub/releases/download/nostr-pubsub-ts-v0.5.55/nostr-pubsub-0.5.55.tgz",
                 typescript: "5.9.3",
             },
             overrides: {
