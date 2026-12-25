@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_PUBLIC_RELAYS, DEFAULT_TREE_ROOT_RELAYS, DEFAULT_HISTORY_RELAYS, DEFAULT_E2E_PRODUCTION_RELAYS, RETIRED_PUBLIC_RELAYS } from './defaultRelays.ts';
+import { DEFAULT_PUBLIC_RELAYS, DEFAULT_TREE_ROOT_RELAYS, DEFAULT_HISTORY_RELAYS, DEFAULT_E2E_PRODUCTION_RELAYS, EARLIER_PUBLIC_RELAY_LISTS, RETIRED_PUBLIC_RELAYS } from './defaultRelays.ts';
 import { getFileIcon } from './fileIcon.ts';
 import { filterByGitignore, parseGitignore } from './gitignore.ts';
 import { findPlayableMediaEntry, sniffPlayableMediaExtension } from './playableMedia.ts';
@@ -14,6 +14,8 @@ test('public relay defaults prioritize Ditto and preserve the existing relay ord
     'wss://relay.primal.net',
     'wss://relay.snort.social',
     'wss://temp.iris.to',
+    'wss://vault.iris.to',
+    'wss://relay.nostr.net',
   ];
   for (const relays of [DEFAULT_PUBLIC_RELAYS, DEFAULT_TREE_ROOT_RELAYS, DEFAULT_HISTORY_RELAYS, DEFAULT_E2E_PRODUCTION_RELAYS]) {
     assert.deepEqual(relays, expected);
@@ -21,6 +23,9 @@ test('public relay defaults prioritize Ditto and preserve the existing relay ord
   // A relay that stopped answering is not shipped, and is named so apps can recognise older saved lists.
   assert.deepEqual(RETIRED_PUBLIC_RELAYS, ['wss://relay.nostr.band']);
   for (const retired of RETIRED_PUBLIC_RELAYS) assert.equal(expected.includes(retired), false);
+  // A saved copy of an earlier shipped list is still recognisable after the defaults change.
+  assert.deepEqual(EARLIER_PUBLIC_RELAY_LISTS[0], expected.slice(0, 5));
+  for (const earlier of EARLIER_PUBLIC_RELAY_LISTS) assert.notDeepEqual([...earlier].sort(), [...expected].sort());
   // Callers may customize their own arrays without changing another consumer's defaults.
   assert.notEqual(DEFAULT_PUBLIC_RELAYS, DEFAULT_TREE_ROOT_RELAYS);
   assert.notEqual(DEFAULT_PUBLIC_RELAYS, DEFAULT_HISTORY_RELAYS);

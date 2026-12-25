@@ -1,5 +1,11 @@
 # Changelog
 
+## runtime-v0.2.62
+
+- Release `@iris/hashtree-app` 0.2.6:
+  - Add `wss://vault.iris.to` and `wss://relay.nostr.net` to the default relay lists. Both keep old replaceable events such as tree roots and support negentropy sync, so a tree that has not been republished for months can still be found. The existing relays and their order are unchanged.
+  - Export `EARLIER_PUBLIC_RELAY_LISTS`, so apps can still recognise a saved copy of an older shipped list.
+
 ## runtime-v0.2.39
 
 - Release `@iris/nostr-content` 0.2.0:
