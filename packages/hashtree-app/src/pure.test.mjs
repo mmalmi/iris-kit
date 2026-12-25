@@ -25,7 +25,10 @@ test('public relay defaults prioritize Ditto and preserve the existing relay ord
   for (const retired of RETIRED_PUBLIC_RELAYS) assert.equal(expected.includes(retired), false);
   // A saved copy of an earlier shipped list is still recognisable after the defaults change.
   assert.deepEqual(EARLIER_PUBLIC_RELAY_LISTS[0], expected.slice(0, 5));
-  for (const earlier of EARLIER_PUBLIC_RELAY_LISTS) assert.notDeepEqual([...earlier].sort(), [...expected].sort());
+  for (const earlier of EARLIER_PUBLIC_RELAY_LISTS) {
+    assert.notDeepEqual([...earlier].sort(), [...expected].sort());
+    assert.equal(earlier[0], 'wss://relay.ditto.pub');
+  }
   // Callers may customize their own arrays without changing another consumer's defaults.
   assert.notEqual(DEFAULT_PUBLIC_RELAYS, DEFAULT_TREE_ROOT_RELAYS);
   assert.notEqual(DEFAULT_PUBLIC_RELAYS, DEFAULT_HISTORY_RELAYS);

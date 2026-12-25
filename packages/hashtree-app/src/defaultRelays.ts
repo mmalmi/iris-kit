@@ -36,10 +36,10 @@ export const RETIRED_PUBLIC_RELAYS = ['wss://relay.nostr.band'];
 /**
  * Earlier shipped default lists. A viewer who changed another network setting has
  * one of these saved in full without having chosen it, so an app that treats
- * "exactly the shipped set" specially should accept these too.
+ * "exactly the shipped set" specially should accept these too. The lists from
+ * before Ditto are left out: apps keep treating those as the viewer's own scope.
  */
 export const EARLIER_PUBLIC_RELAY_LISTS: readonly (readonly string[])[] = [
   [RELAY_DITTO, RELAY_DAMUS, RELAY_PRIMAL, RELAY_SNORT, RELAY_TEMP],
   [RELAY_DITTO, RELAY_DAMUS, RELAY_PRIMAL, ...RETIRED_PUBLIC_RELAYS, RELAY_SNORT, RELAY_TEMP],
-  [RELAY_DAMUS, RELAY_PRIMAL, ...RETIRED_PUBLIC_RELAYS, RELAY_SNORT, RELAY_TEMP],
 ];

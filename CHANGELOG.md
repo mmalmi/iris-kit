@@ -1,5 +1,10 @@
 # Changelog
 
+## runtime-v0.2.63
+
+- Release `@iris/hashtree-app` 0.2.7:
+  - Leave the lists from before Ditto out of `EARLIER_PUBLIC_RELAY_LISTS`. Apps already treat a saved copy of those as the viewer's own relay scope.
+
 ## runtime-v0.2.62
 
 - Release `@iris/hashtree-app` 0.2.6:
