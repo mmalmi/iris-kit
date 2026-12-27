@@ -1,5 +1,9 @@
 # Changelog
 
+## runtime-v0.2.65
+
+- Release `@iris/svelte-ui` 0.4.2. Tip invoice checks require the original description string. Receipt consumers must supply the recipient's verified provider key.
+
 ## runtime-v0.2.64
 
 - Security hardening across shared packages:

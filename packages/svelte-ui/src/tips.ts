@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { verifyEvent } from 'nostr-tools/pure';
 import {
   formatSatsAmount,
   isFiatCurrency,
@@ -33,6 +36,7 @@ export type TipSigner = (event: TipEventTemplate) => Promise<TipSignedEvent>;
 
 export interface LnurlPayMetadata {
   callback: string;
+  metadata: string | null;
   minSendable: number;
   maxSendable: number;
   allowsNostr: boolean;
@@ -279,36 +283,51 @@ export function decodeBolt11Sats(invoice: string): number | null {
   return Math.floor(msats / 1000);
 }
 
-/** Extract the 32-byte payment hash hex from a checksum-verified BOLT11 invoice. */
-export function parseBolt11PaymentHash(invoice: string): string | null {
-  if (parseBolt11Millisats(invoice) === null) return null;
+function invoiceHashes(invoice: string) {
   const decoded = decodeBech32(invoice);
   if (!decoded) return null;
   const end = decoded.words.length - 104;
-  if (end <= 7) return null;
-  const pTag = BECH32_CHARSET.indexOf('p');
   let paymentHash: string | null = null;
+  let descriptionHash: string | null = null;
+  let hasPlainDescription = false;
   for (let cursor = 7; cursor < end;) {
-    const tag = decoded.words[cursor++];
-    const length = (decoded.words[cursor++] ?? 0) * 32 + (decoded.words[cursor++] ?? 0);
-    if (!Number.isSafeInteger(length) || cursor + length > end) return null;
-    if (tag === pTag && length === 52) {
-      if (paymentHash !== null) return null;
+    if (cursor + 3 > end) return null;
+    const tag = BECH32_CHARSET[decoded.words[cursor++]!];
+    const length = decoded.words[cursor++]! * 32 + decoded.words[cursor++]!;
+    if (cursor + length > end) return null;
+    if (tag === 'p' || tag === 'h') {
+      if (length !== 52) return null;
       const bytes = wordsToBytes(decoded.words.slice(cursor, cursor + length));
       if (!bytes || bytes.length !== 32) return null;
-      paymentHash = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      if (tag === 'p') {
+        if (paymentHash) return null;
+        paymentHash = bytesToHex(bytes);
+      } else {
+        if (descriptionHash || hasPlainDescription) return null;
+        descriptionHash = bytesToHex(bytes);
+      }
+    } else if (tag === 'd') {
+      if (descriptionHash || hasPlainDescription) return null;
+      hasPlainDescription = true;
     }
     cursor += length;
   }
-  return paymentHash;
+  return paymentHash ? { paymentHash, descriptionHash } : null;
 }
 
-/** Verify that an LNURL-returned BOLT11 invoice is valid and matches exact requested millisats. */
-export function verifyTipInvoice(pr: unknown, expectedAmountMillisats: number): string | null {
-  if (typeof pr !== 'string') return null;
+export function parseBolt11PaymentHash(invoice: string): string | null {
+  if (parseBolt11Millisats(invoice) === null) return null;
+  return invoiceHashes(invoice)?.paymentHash ?? null;
+}
+
+/** Bind the invoice to the exact signed request or original LNURL metadata bytes. */
+export function verifyTipInvoice(pr: unknown, expectedAmountMillisats: number, description: string): string | null {
+  if (typeof pr !== 'string' || typeof description !== 'string' || !description.trim()) return null;
   if (!Number.isSafeInteger(expectedAmountMillisats) || expectedAmountMillisats <= 0) return null;
   const trimmed = stripLightningScheme(pr);
   if (parseBolt11Millisats(trimmed) !== expectedAmountMillisats) return null;
+  const hashes = invoiceHashes(trimmed);
+  if (!hashes || hashes.descriptionHash !== bytesToHex(sha256(utf8ToBytes(description)))) return null;
   return trimmed;
 }
 
@@ -332,6 +351,7 @@ async function fetchBoundedJson(
   try {
     const response = await fetchImpl(url, {
       credentials: 'omit',
+      redirect: 'error',
       referrerPolicy: 'no-referrer',
       headers: { accept: 'application/json' },
       signal: controller.signal,
@@ -386,6 +406,7 @@ async function fetchBoundedJson(
 
 export function clearLnurlMetadataCache(): void {
   metadataCache.clear();
+  providers.clear();
 }
 
 export async function fetchLnurlPayMetadata(
@@ -430,6 +451,7 @@ export async function fetchLnurlPayMetadata(
       : 0;
     return {
       callback: callbackUrl.href,
+      metadata: typeof data.metadata === 'string' ? data.metadata : null,
       minSendable,
       maxSendable,
       allowsNostr,
@@ -448,11 +470,92 @@ export async function fetchLnurlPayMetadata(
     try {
       return await load;
     } catch (error) {
-      metadataCache.delete(key);
+      if (metadataCache.get(key) === entry) metadataCache.delete(key);
       throw error;
     }
   }
   return load;
+}
+
+// Never derive a provider from a receipt, request or callback URL.
+interface ProviderEntry {
+  endpoint: string;
+  signer: string | null;
+  until: number;
+}
+const providers = new Map<string, ProviderEntry>();
+
+function cacheProvider(recipient: string, entry: ProviderEntry) {
+  providers.delete(recipient);
+  providers.set(recipient, entry);
+  if (providers.size > PROVIDER_CACHE_MAX) providers.delete(providers.keys().next().value!);
+}
+
+export function knownTipProvider(recipientPubkey: string, profile?: TipProfile | null): string | null {
+  const recipient = recipientPubkey.toLowerCase();
+  const entry = providers.get(recipient);
+  if (!entry) return null;
+  if (entry.until <= Date.now() || (profile !== undefined && resolveLightningEndpoint(profile) !== entry.endpoint)) {
+    providers.delete(recipient);
+    return null;
+  }
+  return entry.signer;
+}
+
+/** Use only with metadata fetched from this recipient profile's validated endpoint. */
+export function rememberTipProvider(
+  recipientPubkey: string, profile: TipProfile,
+  metadata: { allowsNostr?: unknown; nostrPubkey?: unknown },
+): string | null {
+  const recipient = recipientPubkey.toLowerCase();
+  const endpoint = resolveLightningEndpoint(profile);
+  const signer = typeof metadata.nostrPubkey === 'string' ? metadata.nostrPubkey.toLowerCase() : '';
+  if (!endpoint || !HEX_PUBKEY_RE.test(recipient) || metadata.allowsNostr !== true || !HEX_PUBKEY_RE.test(signer)) {
+    providers.delete(recipient);
+    return null;
+  }
+  const until = metadataCache.get(endpoint)?.until ?? Date.now() + PROVIDER_CACHE_TTL_MS;
+  cacheProvider(recipient, { endpoint, signer, until });
+  return signer;
+}
+
+async function loadTipProvider(
+  recipientPubkey: string, profile: TipProfile, endpoint: string,
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal },
+) {
+  const recipient = recipientPubkey.toLowerCase();
+  const entry = { endpoint, signer: knownTipProvider(recipient, profile), until: Date.now() + PROVIDER_CACHE_TTL_MS };
+  cacheProvider(recipient, entry);
+  try {
+    options.signal?.throwIfAborted();
+    const metadata = await fetchLnurlPayMetadata(endpoint, options);
+    options.signal?.throwIfAborted();
+    if (providers.get(recipient) === entry && resolveLightningEndpoint(profile) === endpoint) {
+      rememberTipProvider(recipient, profile, metadata);
+    }
+    return metadata;
+  } catch (error) {
+    if (providers.get(recipient) === entry) providers.delete(recipient);
+    throw error;
+  }
+}
+
+export async function resolveTipProvider(
+  recipientPubkey: string, profile: TipProfile,
+  options: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<string | null> {
+  const known = knownTipProvider(recipientPubkey, profile);
+  if (known || options.signal?.aborted) return options.signal?.aborted ? null : known;
+  const endpoint = resolveLightningEndpoint(profile);
+  if (!endpoint || !HEX_PUBKEY_RE.test(recipientPubkey)) return null;
+  try {
+    const metadata = await loadTipProvider(recipientPubkey, profile, endpoint, options);
+    if (providers.get(recipientPubkey.toLowerCase())?.endpoint !== endpoint ||
+        resolveLightningEndpoint(profile) !== endpoint || !metadata.allowsNostr) return null;
+    return knownTipProvider(recipientPubkey, profile);
+  } catch {
+    return null;
+  }
 }
 
 export interface BuildTipRequestInput {
@@ -473,7 +576,7 @@ export function buildTipRequestTemplate(input: BuildTipRequestInput): TipEventTe
   if (!HEX_PUBKEY_RE.test(pubkey)) {
     throw new Error('Invalid recipient identity.');
   }
-  const sats = Math.floor(input.amountSats);
+  const sats = input.amountSats;
   if (!Number.isSafeInteger(sats) || sats <= 0 || sats > MAX_TIP_SATS) {
     throw new Error('Enter a valid tip amount.');
   }
@@ -530,16 +633,18 @@ export interface RequestTipInvoiceInput {
 /** Resolve LNURL-pay, build/sign optional NIP-57 tip request, fetch and strictly verify the BOLT11 invoice. */
 export async function requestTipInvoice(input: RequestTipInvoiceInput): Promise<TipInvoiceResult> {
   const endpointUrl = resolveLightningEndpoint(input.profile);
-  if (!endpointUrl) {
+  if (!endpointUrl || !input.profile) {
     throw new Error('This recipient has no Lightning address.');
   }
-  const amountSats = Math.floor(input.amountSats);
+  const amountSats = input.amountSats;
   if (!Number.isSafeInteger(amountSats) || amountSats <= 0 || amountSats > MAX_TIP_SATS) {
     throw new Error('Enter a valid tip amount.');
   }
   const amountMillisats = amountSats * 1000;
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
-  const metadata = await fetchLnurlPayMetadata(endpointUrl, { fetchImpl, signal: input.signal });
+  const metadata = await loadTipProvider(input.recipientPubkey, input.profile, endpointUrl, {
+    fetchImpl: input.fetchImpl, signal: input.signal,
+  });
 
   if (amountMillisats < metadata.minSendable) {
     throw new Error(`Minimum tip is ${Math.ceil(metadata.minSendable / 1000).toLocaleString()} sats.`);
@@ -572,23 +677,29 @@ export async function requestTipInvoice(input: RequestTipInvoiceInput): Promise<
         eventKind: input.eventKind,
         anonymous: effectiveVisibility === 'anonymous',
       });
+      const targets = ['p', 'amount', 'e', 'a'].map((name) => [name, singleTag(draft.tags, name)] as const);
       zapRequest = await signer(draft);
+      if (!signedEvent(zapRequest, KIND_TIP_REQUEST) ||
+          targets.some(([name, value]) => singleTag(zapRequest!.tags, name) !== value)) {
+        throw new Error('Invalid signed tip request.');
+      }
     }
   }
 
   const callbackUrl = new URL(metadata.callback);
   callbackUrl.searchParams.set('amount', String(amountMillisats));
-  if (zapRequest) {
-    callbackUrl.searchParams.set('nostr', JSON.stringify(zapRequest));
-  }
+  const description = zapRequest ? JSON.stringify(zapRequest) : metadata.metadata;
+  if (!description?.trim()) throw new Error('Lightning provider did not return payment metadata.');
+  callbackUrl.searchParams.delete('nostr');
+  if (zapRequest) callbackUrl.searchParams.set('nostr', description);
   if (trimmedComment && metadata.commentAllowed > 0) {
     callbackUrl.searchParams.set('comment', trimmedComment.slice(0, metadata.commentAllowed));
   }
 
   const invoicePayload = await fetchBoundedJson(callbackUrl.href, fetchImpl, input.signal);
-  const verifiedInvoice = verifyTipInvoice(invoicePayload.pr, amountMillisats);
+  const verifiedInvoice = verifyTipInvoice(invoicePayload.pr, amountMillisats, description);
   if (!verifiedInvoice) {
-    throw new Error('Lightning provider returned an invoice that does not match your tip amount.');
+    throw new Error('Lightning provider returned an invoice that does not match your tip request.');
   }
 
   return {
@@ -683,83 +794,79 @@ export interface TipReceiptMatch {
   expectedProviderPubkey?: string | null;
 }
 
-/** Parse and validate a NIP-57 kind:9735 tip receipt event. */
+// null means absent. An empty string marks an ambiguous or malformed tag.
+function singleTag(tags: string[][], name: string): string | null {
+  let value: string | null = null;
+  for (const tag of tags) {
+    if (tag[0] !== name) continue;
+    if (value !== null || !tag[1]?.trim()) return '';
+    value = tag[1];
+  }
+  return value;
+}
+
+function signedEvent(event: Partial<TipSignedEvent> | null | undefined, kind: number): event is TipSignedEvent {
+  if (!event || event.kind !== kind || !Array.isArray(event.tags)) return false;
+  const { id, pubkey, created_at, tags, content, sig } = event;
+  if (!id || !pubkey || !sig || typeof content !== 'string' || typeof created_at !== 'number' ||
+      !Number.isSafeInteger(created_at) || created_at < 0 ||
+      !tags.every((tag) => Array.isArray(tag) && tag.every((field) => typeof field === 'string'))) return false;
+  // verifyEvent memoizes on its argument. Never carry that marker across mutation or deserialization.
+  try {
+    return verifyEvent({ id, pubkey, created_at, tags, content, sig, kind });
+  } catch {
+    return false;
+  }
+}
+
+/** Accept only a signed service attestation bound to this exact request and invoice. */
 export function parseTipReceipt(
-  event: { id?: string; kind?: number; pubkey?: string; created_at?: number; tags?: string[][] } | null | undefined,
+  event: Partial<TipSignedEvent> | null | undefined,
   expected: TipReceiptMatch = {},
 ): TipReceipt | null {
-  if (!event || event.kind !== KIND_TIP_RECEIPT || !event.id || !Array.isArray(event.tags)) {
-    return null;
-  }
-  if (expected.expectedProviderPubkey) {
-    const want = expected.expectedProviderPubkey.trim().toLowerCase();
-    if (!event.pubkey || event.pubkey.toLowerCase() !== want) return null;
-  }
-
-  const bolt11 = event.tags.find((t) => t[0] === 'bolt11' && typeof t[1] === 'string')?.[1]?.trim() ?? '';
-  if (!bolt11) return null;
+  const provider = expected.expectedProviderPubkey?.trim().toLowerCase();
+  if (!provider || !HEX_PUBKEY_RE.test(provider) || event?.pubkey !== provider ||
+      !signedEvent(event, KIND_TIP_RECEIPT)) return null;
+  const bolt11 = singleTag(event.tags, 'bolt11');
+  const description = singleTag(event.tags, 'description');
+  if (!bolt11 || !description || description.length > MAX_LNURL_JSON_BYTES) return null;
   const amountMillisats = parseBolt11Millisats(bolt11);
-  if (amountMillisats === null || amountMillisats < 1000) return null;
-
-  const descRaw = event.tags.find((t) => t[0] === 'description' && typeof t[1] === 'string')?.[1] ?? '';
-  if (!descRaw) return null;
-  let zapReq: { kind?: unknown; pubkey?: unknown; content?: unknown; tags?: unknown } | null = null;
+  if (!amountMillisats || !verifyTipInvoice(bolt11, amountMillisats, description)) return null;
+  let request: Partial<TipSignedEvent>;
   try {
-    zapReq = JSON.parse(descRaw) as { kind?: unknown; pubkey?: unknown; content?: unknown; tags?: unknown };
+    request = JSON.parse(description);
   } catch {
     return null;
   }
-  if (!zapReq || typeof zapReq !== 'object' || zapReq.kind !== KIND_TIP_REQUEST) return null;
-  if (typeof zapReq.pubkey !== 'string' || !HEX_PUBKEY_RE.test(zapReq.pubkey)) return null;
-  const reqTags = Array.isArray(zapReq.tags) ? (zapReq.tags as unknown[]) : [];
-  const findReqTag = (name: string): string | null => {
-    for (const tag of reqTags) {
-      if (Array.isArray(tag) && tag[0] === name && typeof tag[1] === 'string') return tag[1];
-    }
-    return null;
-  };
-  const hasReqTag = (name: string): boolean => reqTags.some((tag) => Array.isArray(tag) && tag[0] === name);
+  if (!signedEvent(request, KIND_TIP_REQUEST)) return null;
 
-  const reqAmountStr = findReqTag('amount');
-  if (reqAmountStr !== null) {
-    const reqAmount = Number(reqAmountStr);
-    if (!Number.isSafeInteger(reqAmount) || reqAmount !== amountMillisats) return null;
+  const recipientPubkey = singleTag(request.tags, 'p');
+  const eventId = singleTag(request.tags, 'e');
+  const eventCoordinate = singleTag(request.tags, 'a');
+  const sender = singleTag(event.tags, 'P');
+  if (!recipientPubkey || !HEX_PUBKEY_RE.test(recipientPubkey) ||
+      recipientPubkey !== singleTag(event.tags, 'p') ||
+      (sender !== null && sender !== request.pubkey) ||
+      (eventId !== null && !HEX_PUBKEY_RE.test(eventId)) || eventId !== singleTag(event.tags, 'e') ||
+      (eventCoordinate !== null && !/^\d+:[0-9a-f]{64}:[^\s]*$/i.test(eventCoordinate)) ||
+      eventCoordinate !== singleTag(event.tags, 'a')) return null;
+  for (const tags of [request.tags, event.tags]) {
+    const amount = singleTag(tags, 'amount');
+    if (amount !== null && amount !== String(amountMillisats)) return null;
   }
-
-  const recipientTag = findReqTag('p')
-    ?? event.tags.find((t) => t[0] === 'p' && typeof t[1] === 'string')?.[1]
-    ?? '';
-  if (!HEX_PUBKEY_RE.test(recipientTag)) return null;
-  const recipientPubkey = recipientTag.toLowerCase();
-
-  const eventIdTag = findReqTag('e')
-    ?? event.tags.find((t) => t[0] === 'e' && typeof t[1] === 'string')?.[1]
-    ?? null;
-  const eventId = eventIdTag && HEX_PUBKEY_RE.test(eventIdTag) ? eventIdTag.toLowerCase() : null;
-
-  const eventCoordinate = findReqTag('a')
-    ?? event.tags.find((t) => t[0] === 'a' && typeof t[1] === 'string')?.[1]
-    ?? null;
-
-  if (expected.recipientPubkey && recipientPubkey !== expected.recipientPubkey.trim().toLowerCase()) {
-    return null;
-  }
-  if (expected.eventId && eventId !== expected.eventId.trim().toLowerCase()) {
-    return null;
-  }
-  if (expected.eventCoordinate && eventCoordinate !== expected.eventCoordinate.trim()) {
-    return null;
-  }
+  if (expected.recipientPubkey && recipientPubkey !== expected.recipientPubkey.trim().toLowerCase()) return null;
+  if (expected.eventId && eventId !== expected.eventId.trim().toLowerCase()) return null;
+  if (expected.eventCoordinate && eventCoordinate !== expected.eventCoordinate.trim()) return null;
 
   return {
     id: event.id,
-    senderPubkey: zapReq.pubkey.toLowerCase(),
+    senderPubkey: request.pubkey,
     recipientPubkey,
-    amountSats: Math.floor(amountMillisats / 1000),
+    amountSats: amountMillisats / 1000,
     amountMillisats,
-    comment: typeof zapReq.content === 'string' ? zapReq.content.trim().slice(0, MAX_TIP_COMMENT_LENGTH) : '',
-    createdAt: typeof event.created_at === 'number' && Number.isFinite(event.created_at) ? event.created_at : 0,
-    anonymous: hasReqTag('anon'),
+    comment: request.content.trim().slice(0, MAX_TIP_COMMENT_LENGTH),
+    createdAt: event.created_at,
+    anonymous: request.tags.some((tag) => tag[0] === 'anon'),
     eventId,
     eventCoordinate,
     bolt11,
@@ -769,16 +876,16 @@ export function parseTipReceipt(
 
 /** Deduplicate and tally a collection of NIP-57 kind:9735 receipt events. */
 export function summarizeTipReceipts(
-  events: Iterable<{ id?: string; kind?: number; pubkey?: string; created_at?: number; tags?: string[][] }>,
+  events: Iterable<Partial<TipSignedEvent>>,
   expected: TipReceiptMatch = {},
 ): TipSummary {
-  const byId = new Map<string, TipReceipt>();
+  const byPayment = new Map<string, TipReceipt>();
   for (const raw of events) {
     const parsed = parseTipReceipt(raw, expected);
-    if (!parsed || byId.has(parsed.id)) continue;
-    byId.set(parsed.id, parsed);
+    if (!parsed?.paymentHash || byPayment.has(parsed.paymentHash)) continue;
+    byPayment.set(parsed.paymentHash, parsed);
   }
-  const receipts = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
+  const receipts = [...byPayment.values()].sort((a, b) => b.createdAt - a.createdAt);
   let totalSats = 0;
   for (const r of receipts) totalSats += r.amountSats;
   return {

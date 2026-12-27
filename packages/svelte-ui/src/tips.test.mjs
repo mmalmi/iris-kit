@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -13,6 +15,9 @@ import {
   parseBolt11Millisats,
   parseBolt11PaymentHash,
   parseTipReceipt,
+  knownTipProvider,
+  resolveTipProvider,
+  rememberTipProvider,
   requestTipInvoice,
   resolveLightningEndpoint,
   summarizeTipReceipts,
@@ -58,12 +63,16 @@ function bytesToWords(bytes) {
   return out;
 }
 
-function makeBolt11(amountPart, paymentHashHex = 'ab'.repeat(32)) {
+function makeBolt11(amountPart, paymentHashHex = 'ab'.repeat(32), description, extra = []) {
   const timestampWords = [0, 0, 0, 0, 0, 0, 1];
   const hashBytes = Uint8Array.from(paymentHashHex.match(/../g).map((h) => parseInt(h, 16)));
   const hashWords = bytesToWords(hashBytes); // 52 words
   const pTag = BECH32_CHARSET.indexOf('p');
   const tagged = [pTag, Math.floor(hashWords.length / 32), hashWords.length % 32, ...hashWords];
+  if (description !== undefined) {
+    tagged.push(BECH32_CHARSET.indexOf('h'), 1, 20, ...bytesToWords(createHash('sha256').update(description).digest()));
+  }
+  tagged.push(...extra);
   const sigWords = new Array(104).fill(0);
   return encodeBech32(`lnbc${amountPart}`, [...timestampWords, ...tagged, ...sigWords]);
 }
@@ -97,12 +106,18 @@ test('validateLnurlUrl and resolveLightningEndpoint accept public HTTPS lud16/lu
 
 test('BOLT11 parsing verifies checksum, millisats, and payment hash', () => {
   const hash = 'cd'.repeat(32);
-  const inv21 = makeBolt11('210n', hash); // 210 * 100 = 21,000 msat = 21 sat
+  const inv21 = makeBolt11('210n', hash, 'coffee'); // 210 * 100 = 21,000 msat = 21 sat
   assert.equal(parseBolt11Millisats(inv21), 21_000);
   assert.equal(decodeBolt11Sats(inv21), 21);
   assert.equal(parseBolt11PaymentHash(inv21), hash);
-  assert.equal(verifyTipInvoice(inv21, 21_000), inv21);
-  assert.equal(verifyTipInvoice(inv21, 22_000), null);
+  assert.equal(verifyTipInvoice(inv21, 21_000, 'coffee'), inv21);
+  assert.equal(verifyTipInvoice(inv21, 21_000, 'coffee '), null);
+  assert.equal(verifyTipInvoice(makeBolt11('210n'), 21_000, 'coffee'), null);
+  for (const extra of [[1], [1, 0, 0], ...['d', 'h', 'p'].map((tag) =>
+    [BECH32_CHARSET.indexOf(tag), 1, 20, ...Array(52).fill(0)])]) {
+    assert.equal(verifyTipInvoice(makeBolt11('210n', hash, 'coffee', extra), 21_000, 'coffee'), null);
+  }
+  assert.equal(verifyTipInvoice(inv21, 22_000, 'coffee'), null);
   // Corrupt checksum fails
   const corrupted = `${inv21.slice(0, -1)}${inv21.endsWith('q') ? 'p' : 'q'}`;
   assert.equal(parseBolt11Millisats(corrupted), null);
@@ -148,7 +163,7 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
   clearLnurlMetadataCache();
   const recipient = '1'.repeat(64);
   const providerKey = '2'.repeat(64);
-  const inv100 = makeBolt11('1u'); // 1u = 100,000 msat = 100 sats
+  const metadata = '[["text/plain", "café"]]';
   const invWrong = makeBolt11('2u'); // 200 sats
   const seenUrls = [];
 
@@ -157,6 +172,7 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
     if (String(url).includes('/.well-known/lnurlp/')) {
       return new Response(JSON.stringify({
         tag: 'payRequest',
+        metadata,
         callback: 'https://pay.example.com/callback',
         minSendable: 1_000,
         maxSendable: 10_000_000,
@@ -165,11 +181,24 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
         commentAllowed: 120,
       }), { status: 200 });
     }
+    const inv100 = makeBolt11('1u', undefined, new URL(url).searchParams.get('nostr') ?? metadata);
     return new Response(JSON.stringify({ pr: inv100 }), { status: 200 });
   };
 
-  const signPublic = async (draft) => ({ ...draft, id: '3'.repeat(64), pubkey: '4'.repeat(64), sig: '5'.repeat(128) });
-  const signAnon = async (draft) => ({ ...draft, id: '6'.repeat(64), pubkey: '7'.repeat(64), sig: '8'.repeat(128) });
+  const publicKey = generateSecretKey();
+  const anonKey = generateSecretKey();
+  const signPublic = async (draft) => finalizeEvent(draft, publicKey);
+  const signAnon = async (draft) => finalizeEvent(draft, anonKey);
+  const base = { recipientPubkey: recipient, profile: { lud16: 'dev@pay.example.com' }, amountSats: 100, signEvent: signPublic };
+  for (const visibility of ['direct', 'public']) {
+    await assert.rejects(requestTipInvoice({ ...base, visibility, fetchImpl: (url) =>
+      url.includes('/.well-known/') ? mockFetch(url) : Response.json({ pr: makeBolt11('1u', undefined, 'other') })
+    }), /does not match/);
+  }
+  await assert.rejects(requestTipInvoice({ ...base, amountSats: 1.5, fetchImpl: mockFetch }), /valid tip amount/);
+  await assert.rejects(requestTipInvoice({ ...base, fetchImpl: mockFetch,
+    signEvent: async (draft) => finalizeEvent({ ...draft, tags: [...draft.tags, ['amount', '2000']] }, publicKey),
+  }), /signed tip request/);
 
   // Public
   const pubRes = await requestTipInvoice({
@@ -184,7 +213,7 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
     fetchImpl: mockFetch,
   });
   assert.equal(pubRes.visibility, 'public');
-  assert.equal(pubRes.zapRequest?.pubkey, '4'.repeat(64));
+  assert.equal(pubRes.zapRequest?.pubkey, getPublicKey(publicKey));
   assert.ok(new URL(pubRes.callbackUrl).searchParams.has('nostr'));
 
   // Anonymous
@@ -199,7 +228,7 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
     fetchImpl: mockFetch,
   });
   assert.equal(anonRes.visibility, 'anonymous');
-  assert.equal(anonRes.zapRequest?.pubkey, '7'.repeat(64));
+  assert.equal(anonRes.zapRequest?.pubkey, getPublicKey(anonKey));
   assert.ok(anonRes.zapRequest?.tags.some((t) => t[0] === 'anon'));
 
   // Direct (no nostr event)
@@ -229,6 +258,7 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
         if (String(url).includes('/.well-known/lnurlp/')) {
           return new Response(JSON.stringify({
             tag: 'payRequest',
+            metadata,
             callback: 'https://pay.example.com/callback',
             minSendable: 1_000,
             maxSendable: 10_000_000,
@@ -241,74 +271,61 @@ test('requestTipInvoice handles public, anonymous, and direct visibility modes a
   );
 });
 
-test('parseTipReceipt and summarizeTipReceipts deduplicate, filter targets, and tally totals', () => {
+test('provider resolution binds to the recipient profile and cannot restore a retired signer', async () => {
+  clearLnurlMetadataCache();
   const recipient = 'a'.repeat(64);
-  const sender = 'b'.repeat(64);
-  const coord = `30078:${recipient}:tetris`;
-  const inv50 = makeBolt11('500n'); // 50 sats
-  const inv100 = makeBolt11('1u'); // 100 sats
+  const profile = { lud16: 'user@pay.example.com' };
+  const metadata = { tag: 'payRequest', allowsNostr: true, nostrPubkey: 'b'.repeat(64), callback: 'https://pay.example.com/pay',
+    minSendable: 1000, maxSendable: 1000000 };
+  const fetchImpl = async () => Response.json(metadata);
+  assert.equal(await resolveTipProvider(recipient, profile, { fetchImpl }), metadata.nostrPubkey);
+  assert.equal(knownTipProvider(recipient), metadata.nostrPubkey);
+  const changed = { lud16: 'user@example.net' };
+  assert.equal(knownTipProvider(recipient, changed), null);
+  assert.equal(knownTipProvider(recipient), null);
+  let deliver;
+  const pending = resolveTipProvider(recipient, profile, { fetchImpl: () => new Promise(resolve => { deliver = resolve; }) });
+  rememberTipProvider(recipient, changed, { ...metadata, nostrPubkey: 'c'.repeat(64) });
+  deliver(Response.json(metadata));
+  assert.equal(await pending, null);
+  assert.equal(knownTipProvider(recipient), 'c'.repeat(64));
+  clearLnurlMetadataCache();
+  assert.equal(await resolveTipProvider(recipient, profile, { fetchImpl: async () => { throw Error('offline'); } }), null);
+  assert.equal(knownTipProvider(recipient), null);
+});
 
-  const r1 = {
-    id: '1'.repeat(64),
-    kind: 9735,
-    pubkey: 'f'.repeat(64),
-    created_at: 1000,
-    tags: [
-      ['p', recipient],
-      ['a', coord],
-      ['bolt11', inv50],
-      ['description', JSON.stringify({
-        kind: 9734,
-        pubkey: sender,
-        content: 'Nice game!',
-        tags: [['p', recipient], ['a', coord], ['amount', '50000']],
-      })],
-    ],
+test('only signed, bound, correctly targeted service receipts count once per payment', () => {
+  const recipient = 'a'.repeat(64);
+  const coord = '30078:' + recipient + ':game';
+  const sender = generateSecretKey();
+  const provider = generateSecretKey();
+  const targets = [['p', recipient], ['a', coord]];
+  const request = (tags) => finalizeEvent({ kind: 9734, created_at: 1, content: 'Nice game!', tags }, sender);
+  const req = request([...targets, ['amount', '50000']]);
+  const receipt = (inner, amount = '500n', hash = 'ac', time = 2, extra = [], copied = targets, raw) => {
+    const description = JSON.stringify(inner);
+    const bolt = makeBolt11(amount, hash.repeat(32), raw ?? description);
+    return finalizeEvent({ kind: 9735, created_at: time, content: '',
+      tags: [...copied, ['bolt11', bolt], ['description', description], ...extra] }, provider);
   };
-  const r2 = {
-    id: '2'.repeat(64),
-    kind: 9735,
-    pubkey: 'f'.repeat(64),
-    created_at: 1050,
-    tags: [
-      ['p', recipient],
-      ['a', coord],
-      ['bolt11', inv100],
-      ['description', JSON.stringify({
-        kind: 9734,
-        pubkey: 'c'.repeat(64),
-        content: '',
-        tags: [['p', recipient], ['a', coord], ['amount', '100000'], ['anon', '']],
-      })],
-    ],
-  };
-  const forgedAmount = {
-    id: '3'.repeat(64),
-    kind: 9735,
-    pubkey: 'f'.repeat(64),
-    created_at: 1100,
-    tags: [
-      ['p', recipient],
-      ['a', coord],
-      ['bolt11', inv50],
-      ['description', JSON.stringify({
-        kind: 9734,
-        pubkey: sender,
-        content: 'Mismatch',
-        tags: [['p', recipient], ['a', coord], ['amount', '999000']],
-      })],
-    ],
-  };
-
-  const summary = summarizeTipReceipts([r1, r1, r2, forgedAmount], {
-    recipientPubkey: recipient,
-    eventCoordinate: coord,
-  });
+  const expected = { recipientPubkey: recipient, eventCoordinate: coord, expectedProviderPubkey: getPublicKey(provider) };
+  const r1 = receipt(req);
+  const r2 = receipt(request([...targets, ['anon', '']]), '1u', 'ad', 3);
+  assert.equal(parseTipReceipt(r1), null);
+  assert.equal(parseTipReceipt(r1, { ...expected, expectedProviderPubkey: getPublicKey(sender) }), null);
+  assert.equal(parseTipReceipt(r1, { ...expected, eventCoordinate: coord + '2' }), null);
+  for (const bad of [
+    { ...r1, content: 'mutated' }, { ...r1, sig: '0'.repeat(128) }, receipt({ ...req, content: 'mutated' }),
+    receipt(req, '1u'), receipt(req, '500n', 'ac', 2, [], targets, JSON.stringify(req) + ' '),
+    receipt(req, '500n', 'ac', 2, [['P', recipient]]), receipt(req, '500n', 'ac', 2, [['p', recipient]]),
+    receipt(req, '500n', 'ac', 2, [], [['p', recipient]]), receipt(req, '500n', 'ac', 2, [['amount', '50001']]),
+    receipt(request([...targets, ['amount', '50000'], ['amount', '50000']])),
+  ]) assert.equal(parseTipReceipt(bad, expected), null);
+  const summary = summarizeTipReceipts([r1, r1, receipt(req, '500n', 'ac', 4), r2], expected);
   assert.equal(summary.tipCount, 2);
   assert.equal(summary.totalSats, 150);
   assert.equal(summary.receipts[0]?.anonymous, true);
   assert.equal(summary.receipts[1]?.comment, 'Nice game!');
-  assert.equal(parseTipReceipt(r1, { eventCoordinate: '30078:' + recipient + ':other' }), null);
 
   const filter = createTipReceiptFilter({ eventCoordinate: coord, limit: 50 });
   assert.deepEqual(filter, { kinds: [9735], '#a': [coord], limit: 50 });
