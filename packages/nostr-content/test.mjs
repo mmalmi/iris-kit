@@ -42,6 +42,7 @@ import {
   POLL_RESPONSE_KIND,
   REPORT_EVENT_KIND,
   REPORT_REASONS,
+  safeExternalUrl,
   shortenNostrBech32,
   stripNostrReferencePrefix,
   stripNostrReferences,
@@ -586,6 +587,20 @@ test('NIP-56 reports, NIP-23 longform metadata, and BOLT-11 helpers', () => {
     image: 'https://example.com/a.jpg',
     publishedAt: 1_700_000_000,
   });
+  for (const unsafeImage of [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    '/htree/nhash1abc/evil.svg',
+    'https://user:pass@example.com/a.jpg',
+    'https://example.com/a.jpg\n',
+  ]) {
+    assert.equal(
+      getLongformMetadata({ kind: LONGFORM_KIND, tags: [['title', 'X'], ['image', unsafeImage]] })?.image,
+      null,
+    );
+  }
+  assert.equal(safeExternalUrl('https://example.com/a\nb'), null);
+  assert.equal(safeExternalUrl('https://example.com/\tpath'), null);
   assert.equal(getLongformMetadata({ kind: 1, tags: [] }), null);
 
   assert.equal(parseBolt11Millisats('not-an-invoice'), null);

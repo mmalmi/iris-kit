@@ -46,6 +46,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Avatar from './Avatar.svelte';
   import { copyToClipboard } from './clipboard';
+  import { sanitizeSafeHref } from './safeHref';
   import {
     convertFiatToSats,
     createExchangeRateClient,
@@ -826,15 +827,18 @@
                   {busy ? 'Paying…' : `Pay with Iris Wallet${sharedBalanceLabel ? ` · ${sharedBalanceLabel}` : ''}`}
                 </button>
               {:else}
-                <a
-                  class="iris-tip-secondary"
-                  href={sharedWallet.getManageUrl()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="tip-modal-fund-wallet"
-                >
-                  Fund Iris Wallet ({sharedBalanceLabel}) ↗
-                </a>
+                {@const safeManageHref = sanitizeSafeHref(sharedWallet.getManageUrl())}
+                {#if safeManageHref}
+                  <a
+                    class="iris-tip-secondary"
+                    href={safeManageHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="tip-modal-fund-wallet"
+                  >
+                    Fund Iris Wallet ({sharedBalanceLabel}) ↗
+                  </a>
+                {/if}
               {/if}
             {/if}
 
@@ -1035,11 +1039,12 @@
           </div>
 
           {#if sharedWallet && sharedWalletEnabled && !onPay}
+            {@const safeManageHref = sanitizeSafeHref(sharedWallet.getManageUrl())}
             <div class="iris-tip-wallet-bar" data-testid="tip-modal-wallet-bar">
               {#if sharedWalletBalance !== null}
                 <span class="iris-tip-wallet-balance">Iris Wallet: {sharedBalanceLabel}</span>
-                {#if !canPayWithSharedWallet}
-                  <a href={sharedWallet.getManageUrl()} target="_blank" rel="noopener noreferrer">
+                {#if !canPayWithSharedWallet && safeManageHref}
+                  <a href={safeManageHref} target="_blank" rel="noopener noreferrer">
                     Fund wallet ↗
                   </a>
                 {/if}
@@ -1047,9 +1052,11 @@
                 <span class="iris-tip-wallet-balance is-muted">Checking Iris Wallet…</span>
               {:else}
                 <span class="iris-tip-wallet-balance is-muted">Iris Wallet unavailable</span>
-                <a href={sharedWallet.getManageUrl()} target="_blank" rel="noopener noreferrer">
-                  Open wallet ↗
-                </a>
+                {#if safeManageHref}
+                  <a href={safeManageHref} target="_blank" rel="noopener noreferrer">
+                    Open wallet ↗
+                  </a>
+                {/if}
               {/if}
             </div>
           {/if}

@@ -13,8 +13,9 @@ import { createSequentialStreamWriter } from './sequentialStreamWriter.ts';
 import { lookupWorkerPort, waitForWorkerPort } from './swWorkerPort.ts';
 import {
   addHtreeSecurityHeaders,
-  applyCrossOriginSwHeaders,
+  guessSafeHtreeMimeType,
   hardenHtreeResponseHeaders,
+  isActiveHtreeMimeType,
 } from './swResponseHeaders.ts';
 import { createSwFileBridge } from './swFileBridge.ts';
 import {
@@ -130,30 +131,61 @@ test('swWorkerPort resolves immediately on event-driven subscription wakeup', as
   assert.equal(listener, null);
 });
 
-test('swResponseHeaders hardens active document MIME types and sanitizes Content-Disposition', () => {
-  const raw = new Response('<script>alert(1)</script>', {
-    status: 200,
-    headers: {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Access-Control-Allow-Origin': '*',
-      'Content-Disposition': 'attachment; filename="bad\\"/name.html"',
-    },
-  });
-  const hardened = addHtreeSecurityHeaders(raw);
-  assert.equal(hardened.headers.get('Access-Control-Allow-Origin'), null);
-  assert.equal(hardened.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
-  assert.equal(hardened.headers.get('X-Content-Type-Options'), 'nosniff');
-  assert.match(hardened.headers.get('Content-Security-Policy') ?? '', /^sandbox;/);
-  assert.equal(hardened.headers.get('Content-Disposition'), 'attachment; filename="bad___name.html"');
+test('swResponseHeaders downgrades active document MIME types, guards SVG by destination, and sanitizes Content-Disposition', () => {
+  for (const activeType of [
+    'text/html; charset=utf-8',
+    'application/xhtml+xml',
+    'application/xml',
+    'text/xml',
+    'text/xsl',
+    'application/xslt+xml',
+    'application/javascript',
+    'text/javascript',
+    'text/cache-manifest',
+  ]) {
+    const raw = new Response('<script>alert(1)</script>', {
+      status: 200,
+      headers: {
+        'Content-Type': activeType,
+        'Access-Control-Allow-Origin': '*',
+        'Content-Disposition': 'attachment; filename="bad\\"/name;evil.html"',
+      },
+    });
+    const hardened = addHtreeSecurityHeaders(raw);
+    assert.equal(isActiveHtreeMimeType(activeType), true);
+    assert.equal(hardened.headers.get('Content-Type'), 'application/octet-stream');
+    assert.equal(hardened.headers.get('Access-Control-Allow-Origin'), null);
+    assert.equal(hardened.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+    assert.equal(hardened.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(hardened.headers.get('Content-Security-Policy'), "sandbox; default-src 'none'");
+    assert.equal(hardened.headers.get('Content-Disposition'), 'attachment; filename="bad___name_evil.html"');
+  }
 
-  const corsHeaders = new Headers();
-  applyCrossOriginSwHeaders(corsHeaders);
-  assert.equal(corsHeaders.get('Access-Control-Allow-Origin'), '*');
-  assert.equal(corsHeaders.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+  const inlineSvg = addHtreeSecurityHeaders(new Response('<svg/>', {
+    status: 200,
+    headers: { 'Content-Type': 'image/svg+xml' },
+  }), { requestDestination: 'image', requestMode: 'no-cors' });
+  assert.equal(inlineSvg.headers.get('Content-Type'), 'image/svg+xml');
+  assert.match(inlineSvg.headers.get('Content-Security-Policy') ?? '', /^sandbox; default-src 'none'/);
+  assert.equal(inlineSvg.headers.get('Content-Disposition'), null);
+
+  const navigatedSvg = addHtreeSecurityHeaders(new Response('<svg/>', {
+    status: 200,
+    headers: { 'Content-Type': 'image/svg+xml' },
+  }), { requestDestination: 'document', requestMode: 'navigate' });
+  assert.equal(navigatedSvg.headers.get('Content-Type'), 'application/octet-stream');
+  assert.equal(navigatedSvg.headers.get('Content-Disposition'), 'attachment');
 
   const binaryHeaders = new Headers({ 'Content-Type': 'application/octet-stream' });
   hardenHtreeResponseHeaders(binaryHeaders);
   assert.equal(binaryHeaders.get('Content-Security-Policy'), "script-src 'none'; frame-ancestors 'self'");
+
+  assert.equal(guessSafeHtreeMimeType('index.html'), 'application/octet-stream');
+  assert.equal(guessSafeHtreeMimeType('vector.svg'), 'application/octet-stream');
+  assert.equal(guessSafeHtreeMimeType('app.js'), 'application/octet-stream');
+  assert.equal(guessSafeHtreeMimeType('feed.xml'), 'application/octet-stream');
+  assert.equal(guessSafeHtreeMimeType('photo.png?v=1'), 'image/png');
+  assert.equal(guessSafeHtreeMimeType('doc.pdf'), 'application/pdf');
 });
 
 test('swFileBridge registers worker ports, notifies waiters immediately, and serves streamed responses', async () => {

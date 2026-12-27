@@ -50,6 +50,8 @@ test('signImgProxyUrl signs valid https URLs and rejects unsafe schemes or crede
   assert.equal(await signImgProxyUrl('javascript:alert(1)'), '');
   assert.equal(await signImgProxyUrl('https://user:pass@example.com/a.png'), '');
   assert.equal(sanitizeHttpsUrl('https://example.com/ok.png'), 'https://example.com/ok.png');
+  assert.equal(sanitizeHttpsUrl('https://example.com/ok.png\n'), '');
+  assert.equal(sanitizeHttpsUrl('https://example.com/\tok.png'), '');
 });
 
 test('profile, image extraction, text sanitization, and missing head tags helpers work cleanly', () => {

@@ -82,9 +82,11 @@ function isValidHexBytes(value: string): boolean {
   return true;
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
 function resolveParsedProxyBase(value: unknown): ParsedProxyBase {
   const raw = readText(value);
-  if (!raw) return DEFAULT_PARSED_PROXY_BASE;
+  if (!raw || CONTROL_CHAR_PATTERN.test(raw)) return DEFAULT_PARSED_PROXY_BASE;
   const cached = parsedProxyBaseCache.get(raw);
   if (cached) return cached;
 
@@ -224,12 +226,13 @@ function getCachedProxyUrl(
   options: ImgProxyOptions,
   config: ImgProxyConfig,
 ): string | null {
+  if (typeof originalSrc !== 'string' || CONTROL_CHAR_PATTERN.test(originalSrc)) return '';
   const src = originalSrc.trim();
   if (!src) return '';
 
-  // Allow relative same-origin paths, but reject protocol-relative '//attacker.example/...'
+  // Allow relative same-origin paths, but reject protocol-relative '//...' and '/\...'
   if (src.charCodeAt(0) === 47 /* '/' */) {
-    return src.charCodeAt(1) === 47 ? '' : src;
+    return src.charCodeAt(1) === 47 || src.charCodeAt(1) === 92 ? '' : src;
   }
 
   if (isInlineImageOrBlobUrl(src)) {
@@ -252,7 +255,12 @@ function getCachedProxyUrl(
     return '';
   }
 
-  if (parsedSrc.protocol !== 'https:' && parsedSrc.protocol !== 'http:') {
+  if (
+    (parsedSrc.protocol !== 'https:' && parsedSrc.protocol !== 'http:')
+    || !parsedSrc.hostname
+    || parsedSrc.username
+    || parsedSrc.password
+  ) {
     return '';
   }
 
@@ -268,12 +276,13 @@ export async function generateProxyUrl(
   options: ImgProxyOptions = {},
   config: ImgProxyConfig = DEFAULT_IMGPROXY_CONFIG,
 ): Promise<string> {
+  if (typeof originalSrc !== 'string' || CONTROL_CHAR_PATTERN.test(originalSrc)) return '';
   const src = originalSrc.trim();
   if (!src) return '';
 
-  // Allow relative same-origin paths, but reject protocol-relative '//attacker.example/...'
+  // Allow relative same-origin paths, but reject protocol-relative '//...' and '/\...'
   if (src.charCodeAt(0) === 47 /* '/' */) {
-    return src.charCodeAt(1) === 47 ? '' : src;
+    return src.charCodeAt(1) === 47 || src.charCodeAt(1) === 92 ? '' : src;
   }
 
   if (isInlineImageOrBlobUrl(src)) {
@@ -296,7 +305,12 @@ export async function generateProxyUrl(
     return '';
   }
 
-  if (parsedSrc.protocol !== 'https:' && parsedSrc.protocol !== 'http:') {
+  if (
+    (parsedSrc.protocol !== 'https:' && parsedSrc.protocol !== 'http:')
+    || !parsedSrc.hostname
+    || parsedSrc.username
+    || parsedSrc.password
+  ) {
     return '';
   }
 
@@ -351,13 +365,19 @@ function isInlineImageOrBlobUrl(src: string): boolean {
 }
 
 function sanitizePassThroughUrl(originalSrc: string): string {
+  if (typeof originalSrc !== 'string' || CONTROL_CHAR_PATTERN.test(originalSrc)) return '';
   const src = originalSrc.trim();
   if (!src) return '';
-  if (src.charCodeAt(0) === 47 /* '/' */) return src.charCodeAt(1) === 47 ? '' : src;
+  if (src.charCodeAt(0) === 47 /* '/' */) {
+    return src.charCodeAt(1) === 47 || src.charCodeAt(1) === 92 ? '' : src;
+  }
   if (isInlineImageOrBlobUrl(src)) return src;
   try {
     const parsed = new URL(src);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? originalSrc : '';
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname || parsed.username || parsed.password) {
+      return '';
+    }
+    return src;
   } catch {
     return '';
   }

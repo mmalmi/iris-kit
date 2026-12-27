@@ -86,8 +86,11 @@ export {
   addCORPHeader,
   addCrossOriginHeaders,
   addHtreeSecurityHeaders,
-  applyCrossOriginSwHeaders,
+  guessSafeHtreeMimeType,
   hardenHtreeResponseHeaders,
+  isActiveHtreeMimeType,
+  sanitizeContentDisposition,
+  type HardenHtreeResponseOptions,
 } from './swResponseHeaders';
 export {
   createSwFileBridge,

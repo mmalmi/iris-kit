@@ -144,6 +144,10 @@ test('staticAssetsWorker redirects HTTP to HTTPS, rewrites root, and applies sec
 
   const assetResp = await worker.fetch(new Request('https://app.example.invalid/assets/index-abcd1234.js'), env);
   assert.equal(assetResp.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const defaultWorker = createHttpsStaticAssetsWorker();
+  const defaultResp = await defaultWorker.fetch(new Request('https://app.example.invalid/'), env);
+  assert.equal(defaultResp.headers.get('x-content-type-options'), 'nosniff');
 });
 
 test('createDenyProxy refuses CONNECT and UPGRADE and survives abrupt socket resets', async () => {

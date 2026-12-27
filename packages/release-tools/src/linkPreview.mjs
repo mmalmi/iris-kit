@@ -47,8 +47,10 @@ export function escapeHtmlAttr(value) {
     .replace(/>/g, '&gt;');
 }
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 export function sanitizeHttpsUrl(raw) {
-  if (typeof raw !== 'string') return '';
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return '';
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return '';
   let parsed;

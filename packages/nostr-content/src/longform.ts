@@ -1,3 +1,5 @@
+import { safeExternalUrl } from './embeds.js';
+
 export const LONGFORM_KIND = 30_023;
 export const LONGFORM_DRAFT_KIND = 30_024;
 
@@ -33,7 +35,8 @@ export function getLongformMetadata(event: LongformEventLike | null | undefined)
 
   const title = getFirstTagValue(event.tags, 'title')?.trim() || 'Longform post';
   const summary = getFirstTagValue(event.tags, 'summary')?.trim() || null;
-  const image = getFirstTagValue(event.tags, 'image')?.trim() || null;
+  const rawImage = getFirstTagValue(event.tags, 'image');
+  const image = rawImage ? (safeExternalUrl(rawImage)?.href ?? null) : null;
   const rawPublishedAt = getFirstTagValue(event.tags, 'published_at')?.trim() ?? '';
   let publishedAt: number | null = null;
   if (/^\d+$/.test(rawPublishedAt)) {

@@ -75,6 +75,16 @@ a repository normally publishes through Cargo. A gated release finishes its
 standard build and test steps, verifies and promotes through the native runner,
 then deploys the same output to its Cloudflare target when configured.
 
+## XSS prevention
+
+Standalone Iris webapps render untrusted Nostr events, URLs, and Hashtree files on origins that hold user sessions and keys. Follow these rules:
+
+- **Service Worker `/htree/` responses:** Always harden `/htree/` responses with `hardenHtreeResponseHeaders` / `addHtreeSecurityHeaders` from `@iris/hashtree-app/swResponseHeaders` (the default in `createSwFileBridge`). Never add `Access-Control-Allow-Origin: *` or omit `X-Content-Type-Options: nosniff` / `Content-Security-Policy` on `/htree/`. Pass `{ requestDestination: event.request.destination, requestMode: event.request.mode }` so HTML/XML/JS and navigated SVGs downgrade to `application/octet-stream` + `Content-Disposition: attachment` while `<img src="/htree/.../icon.svg">` remains sandboxed. Use `guessSafeHtreeMimeType` (never map `.html`, `.svg`, `.xml`, or `.js` to active MIME types).
+- **Untrusted URLs (`href`, `src`, `window.open`):** Validate all event, profile, manifest, and route URLs with `sanitizeSafeHref` (`@iris/svelte-ui/safeHref`) or `safeExternalUrl` (`@iris/nostr-content`). Reject control characters, credentials, protocol-relative (`//`, `/\`), and scriptable schemes (`javascript:`, `data:`, `vbscript:`).
+- **No raw HTML or SVG injection:** Avoid `{@html ...}`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, and unescaped inline SVG strings. Render QR codes as SVG paths (`@iris/svelte-ui/qrSvg`) or `<img src="data:image/svg+xml;base64,...">`, and sanitize any unavoidable Markdown HTML with DOMPurify plus strict URI hooks.
+- **Same-origin `blob:` URLs:** Always wrap untrusted blob MIME types through `toSafeBlobMimeType` (`@iris/nostr-content`) so `text/html` or `image/svg+xml` cannot execute in the app origin.
+- **Static-asset Cloudflare Workers:** Use `createHttpsStaticAssetsWorker` (`@iris/release-tools/staticAssetsWorker`), which defaults `X-Content-Type-Options: nosniff`, and add strict CSP headers where feasible (see `apps/login-bridge`).
+
 ## Verification
 
 ```bash

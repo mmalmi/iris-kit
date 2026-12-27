@@ -24,6 +24,21 @@ export function isFingerprintedAsset(pathname) {
   return /^\/assets\/(?:.+\/)?[^/]+-[a-z0-9_-]{8,}\.[a-z0-9]+$/i.test(pathname);
 }
 
+export const DEFAULT_STATIC_ASSET_SECURITY_HEADERS = [
+  ['x-content-type-options', 'nosniff'],
+];
+
+function mergeSecurityHeaders(securityHeaders = []) {
+  const merged = new Map();
+  for (const [name, value] of DEFAULT_STATIC_ASSET_SECURITY_HEADERS) {
+    merged.set(name.toLowerCase(), [name, value]);
+  }
+  for (const [name, value] of securityHeaders) {
+    merged.set(name.toLowerCase(), [name, value]);
+  }
+  return [...merged.values()];
+}
+
 export function applyWorkerHeaders(response, securityHeaders = [], { immutable = false } = {}) {
   if (!securityHeaders.length && !immutable) return response;
   const headers = new Headers(response.headers);
@@ -48,6 +63,7 @@ export function createHttpsStaticAssetsWorker({
   releaseIdVar,
   onRequest,
 } = {}) {
+  const effectiveSecurityHeaders = mergeSecurityHeaders(securityHeaders);
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
@@ -82,7 +98,7 @@ export function createHttpsStaticAssetsWorker({
       const immutable = immutableFingerprintedAssets
         && response.ok
         && isFingerprintedAsset(new URL(targetRequest.url).pathname);
-      return applyWorkerHeaders(response, securityHeaders, { immutable });
+      return applyWorkerHeaders(response, effectiveSecurityHeaders, { immutable });
     },
   };
 }

@@ -107,6 +107,7 @@ import {
     summarizeTipReceipts,
 } from "@iris/svelte-ui/tips";
 import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
+import { sanitizeSafeHref } from "@iris/svelte-ui/safeHref";
 import {
     classifyImmediateKeyInput,
     containsSecretKey,
@@ -320,6 +321,7 @@ import { coolName } from "@iris/svelte-ui/profile";
 import { convertSats, createExchangeRateClient, formatZapAmount } from "@iris/svelte-ui/exchangeRates";
 import { buildTipRequestTemplate, formatTipBadge, resolveLightningEndpoint } from "@iris/svelte-ui/tips";
 import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
+import { sanitizeSafeHref } from "@iris/svelte-ui/safeHref";
 import { classifyImmediateKeyInput, containsSecretKey } from "@iris/svelte-ui/authInput";
 import { normalizeIdentityCreateRequest } from "@iris/svelte-ui/identityRecovery";
 
@@ -365,7 +367,9 @@ const runtimePoll = parsePollEvent({
 });
 if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
     || createReportDraft({ id: "2".repeat(64), pubkey: "b".repeat(64) }, "spam", "", 1_700_000_000).kind !== 1984
-    || getLongformMetadata({ kind: 30023, tags: [["title", "Doc"]] })?.title !== "Doc"
+    || getLongformMetadata({ kind: 30023, tags: [["title", "Doc"], ["image", "javascript:alert(1)"]] })?.image !== null
+    || sanitizeSafeHref("javascript:alert(1)") !== ""
+    || sanitizeSafeHref("https://iris.to") !== "https://iris.to"
     || parseBolt11Millisats("invalid") !== null
     || typeof createExchangeRateClient !== "function"
     || convertSats(21, "SAT", null) !== 21

@@ -56,7 +56,13 @@ test('imgproxy rejects unsafe schemes, protocol-relative URLs, and origin-prefix
   assert.equal(await generateProxyUrl('javascript:alert(1)'), '');
   assert.equal(await generateProxyUrl('file:///etc/passwd'), '');
   assert.equal(await generateProxyUrl('//evil.example/a.png'), '');
+  assert.equal(await generateProxyUrl('/\\evil.example/a.png'), '');
+  assert.equal(await generateProxyUrl('https://user:pass@example.com/a.png'), '');
+  assert.equal(await generateProxyUrl('https://example.com/a.png\n'), '');
   assert.equal(await resolveImgProxyUrl('javascript:alert(1)', {}, { enabled: false }), '');
+  assert.equal(await resolveImgProxyUrl('/\\evil.example/a.png', {}, { enabled: false }), '');
+  assert.equal(await resolveImgProxyUrl('https://user:pass@example.com/a.png', {}, { enabled: false }), '');
+  assert.equal(await resolveImgProxyUrl('https://example.com/a.png\n', {}, { enabled: false }), '');
 
   const lookalike = 'https://imgproxy.iris.to.evil.example/avatar.png';
   const proxied = await generateProxyUrl(lookalike, { width: 32 });

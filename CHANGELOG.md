@@ -1,5 +1,14 @@
 # Changelog
 
+## runtime-v0.2.64
+
+- Security hardening across shared packages:
+  - `@iris/hashtree-app` 0.2.8: remove the unsafe `applyCrossOriginSwHeaders` (`ACAO: *`) re-export, upgrade `hardenHtreeResponseHeaders` / `addHtreeSecurityHeaders` (and `createSwFileBridge`'s default) to downgrade active HTML/XML/JS/XSL/cache-manifest types and navigated/non-image SVGs to `application/octet-stream` + `attachment`, strip semicolons and ASCII control chars from `Content-Disposition`, and export `guessSafeHtreeMimeType` and `isActiveHtreeMimeType`.
+  - `@iris/nostr-content` 0.2.1: sanitize NIP-23 longform `image` tags via `safeExternalUrl` and reject ASCII control characters in `safeExternalUrl` and `imeta` fallback URLs.
+  - `@iris/svelte-ui` 0.4.1: validate `hashtreeIndexExplorerUrl` base URLs with `new URL()` (rejecting control chars and credentials), harden `imgproxy` pass-through URLs against control chars, credentials, and `/\` paths, sanitize `TipModal` wallet links with `sanitizeSafeHref`, and compile `@iris/svelte-ui/safeHref` to `dist/safeHref.js` for Node ESM consumers.
+  - `@iris/release-tools` 0.2.2: default `X-Content-Type-Options: nosniff` in `createHttpsStaticAssetsWorker` and reject ASCII control chars in `linkPreview` `sanitizeHttpsUrl`.
+- Document the Iris webapp XSS prevention checklist in `README.md`.
+
 ## runtime-v0.2.63
 
 - Release `@iris/hashtree-app` 0.2.7:

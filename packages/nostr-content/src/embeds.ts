@@ -148,7 +148,12 @@ export function isExternalHttpUrl(raw: string): boolean {
   return HTTP_PREFIX_RE.test(raw.trim());
 }
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 export function safeExternalUrl(raw: string): URL | null {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) {
+    return null;
+  }
   const trimmed = raw.trim();
   if (!HTTP_PREFIX_RE.test(trimmed)) {
     return null;
@@ -407,6 +412,9 @@ export function extractImetaMediaMetadata(fields: Map<string, string[]>): NoteEm
       break;
     }
 
+    if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) {
+      continue;
+    }
     const url = value.trim();
     if (!url || url.length > MAX_IMETA_FALLBACK_URL_LENGTH || seen.has(url)) {
       continue;

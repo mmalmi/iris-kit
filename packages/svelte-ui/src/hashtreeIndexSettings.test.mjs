@@ -136,6 +136,8 @@ test('deduplicates ref lists, checks defaults, and formats compact labels and ag
   );
   assert.equal(hashtreeIndexExplorerUrl('javascript:alert(1)'), null);
   assert.equal(hashtreeIndexExplorerUrl(sampleNhash, 'javascript:alert(1)'), null);
+  assert.equal(hashtreeIndexExplorerUrl(sampleNhash, 'https://user:pass@drive.example/'), null);
+  assert.equal(hashtreeIndexExplorerUrl(sampleNhash, 'https://drive.example/\n'), null);
 });
 
 test('normalizes indexer npubs, deduplicates lists, and checks defaults', () => {

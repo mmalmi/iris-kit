@@ -216,6 +216,34 @@ export function formatHashtreeIndexerShort(npub: string): string {
   return value.length <= 24 ? value : `${value.slice(0, 12)}…${value.slice(-6)}`;
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+function normalizeExplorerBaseUrl(baseUrl: string): string | null {
+  if (typeof baseUrl !== 'string' || CONTROL_CHAR_PATTERN.test(baseUrl)) {
+    return null;
+  }
+  const trimmed = baseUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    || !parsed.hostname
+    || parsed.username
+    || parsed.password
+  ) {
+    return null;
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
 /** Build a direct Iris Drive explorer URL (`https://drive.iris.to/#/...`) for an index ref, nhash, or npub. */
 export function hashtreeIndexExplorerUrl(
   refOrNhashOrNpub: string | null | undefined,
@@ -224,8 +252,8 @@ export function hashtreeIndexExplorerUrl(
   if (!refOrNhashOrNpub) {
     return null;
   }
-  const trimmedBase = baseUrl.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/[^/\s]+/i.test(trimmedBase)) {
+  const trimmedBase = normalizeExplorerBaseUrl(baseUrl);
+  if (!trimmedBase) {
     return null;
   }
   const parsed = parseHashtreeIndexRef(refOrNhashOrNpub);
