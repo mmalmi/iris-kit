@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import {
+    getCachedHtreeImageUrl,
+    isHtreeImageUrl,
+    resolveHtreeImageUrl,
+    subscribeHtreeImageLoader,
+    type HtreeImageLoader,
+  } from './htreeImage';
+  import {
     getCachedImgProxyUrl,
     loadImgProxySettings,
     resolveImgProxyUrl,
@@ -21,6 +28,8 @@
     referrerpolicy?: ReferrerPolicy;
     imgProxy?: ImgProxySettingsInput | false;
     loadOriginalIfProxyFails?: boolean;
+    authorPubkey?: string;
+    htreeLoader?: HtreeImageLoader | null;
     hideBroken?: boolean;
     loadTimeoutMs?: number;
     class?: string;
@@ -44,6 +53,8 @@
     referrerpolicy = 'no-referrer',
     imgProxy = undefined,
     loadOriginalIfProxyFails = undefined,
+    authorPubkey = undefined,
+    htreeLoader = undefined,
     hideBroken = false,
     loadTimeoutMs = 2_000,
     class: className = '',
@@ -56,16 +67,23 @@
   let asyncResult = $state<{ key: string; url: string } | null>(null);
   let loadFailed = $state(false);
   let proxyFailed = $state(false);
+  let loaderVersion = $state(0);
   let timeout: ReturnType<typeof setTimeout> | null = null;
   let lastSourceKey = '';
   let imgEl = $state<HTMLImageElement | null>(null);
 
+  const unsubscribeLoader = subscribeHtreeImageLoader(() => {
+    loaderVersion += 1;
+  });
+
   const originalSrc = $derived((src ?? '').trim());
+  const isHtree = $derived(isHtreeImageUrl(originalSrc));
   const sourceKey = $derived(
-    `${originalSrc}\n${width ?? ''}x${height ?? ''}\n${square ? '1' : '0'}\n${dpr}\n${imgProxyKey(imgProxy)}`,
+    `${originalSrc}\n${width ?? ''}x${height ?? ''}\n${square ? '1' : '0'}\n${dpr}\n${imgProxyKey(imgProxy)}\n${authorPubkey ?? ''}\n${isHtree ? loaderVersion : 0}`,
   );
   const syncResolvedUrl = $derived.by(() => {
     if (!originalSrc || loadFailed) return '';
+    if (isHtree) return getCachedHtreeImageUrl(originalSrc, { width, height, dpr });
     if (proxyFailed) return getCachedImgProxyUrl(originalSrc, {}, false);
     return getCachedImgProxyUrl(originalSrc, { width, height, square, dpr }, imgProxy);
   });
@@ -106,6 +124,31 @@
     }
 
     const requestKey = sourceKey;
+    if (isHtree) {
+      const controller = new AbortController();
+      void resolveHtreeImageUrl(originalSrc, {
+        width,
+        height,
+        dpr,
+        authorPubkey,
+        loader: htreeLoader,
+        signal: controller.signal,
+      }).then((url) => {
+        if (cancelled) return;
+        if (url) {
+          asyncResult = { key: requestKey, url };
+        } else {
+          handleImageError();
+        }
+      }).catch(() => {
+        if (!cancelled) handleImageError();
+      });
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
+
     void resolveImgProxyUrl(originalSrc, {
       width,
       height,
@@ -140,7 +183,7 @@
 
   function handleImageError(): void {
     clearLoadTimeout();
-    if (!proxyFailed && imageSrc !== originalSrc) {
+    if (!isHtree && !proxyFailed && imageSrc !== originalSrc) {
       onProxyFailed?.();
       if (loadOriginalIfProxyFails ?? shouldFallbackToOriginal(imgProxy)) {
         proxyFailed = true;
@@ -160,7 +203,10 @@
     }
   }
 
-  onDestroy(clearLoadTimeout);
+  onDestroy(() => {
+    clearLoadTimeout();
+    unsubscribeLoader();
+  });
 
   function shouldLoadEagerly(value: string): boolean {
     if (value.length < 5) return false;

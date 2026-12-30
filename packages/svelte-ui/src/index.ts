@@ -194,6 +194,26 @@ export {
   type MarkdownCopyTimerMap,
 } from './markdownCopy';
 export {
+  MAX_HTREE_IMAGE_BYTES,
+  SAFE_HTREE_IMAGE_MIMES,
+  clearHtreeImageCache,
+  formatHtreeImageUrl,
+  getCachedHtreeImageUrl,
+  getHtreeImageLoader,
+  htreeImageThumbBucketPx,
+  isHtreeImageUrl,
+  parseHtreeImageRef,
+  resolveHtreeImageUrl,
+  sanitizeHtreeImageUrl,
+  setHtreeImageLoader,
+  sniffRasterImageMime,
+  subscribeHtreeImageLoader,
+  type HtreeImageLoadRequest,
+  type HtreeImageLoader,
+  type HtreeImageRef,
+  type ResolveHtreeImageOptions,
+} from './htreeImage';
+export {
   DEFAULT_IMGPROXY_CONFIG,
   DEFAULT_IMGPROXY_SETTINGS,
   generateImgProxyUrl,

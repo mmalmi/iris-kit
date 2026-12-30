@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Minidenticon from './Minidenticon.svelte';
   import ProxyImg from './ProxyImg.svelte';
+  import { isHtreeImageUrl, subscribeHtreeImageLoader, type HtreeImageLoader } from './htreeImage';
   import type { ImgProxySettingsInput } from './imgproxy';
   import {
     getProfileDisplayName,
@@ -24,6 +26,7 @@
     fallbackClass?: string;
     imgProxy?: ImgProxySettingsInput | false;
     loadOriginalIfProxyFails?: boolean;
+    htreeLoader?: HtreeImageLoader | null;
     class?: string;
   }
 
@@ -43,11 +46,17 @@
     fallbackClass = '',
     imgProxy = undefined,
     loadOriginalIfProxyFails = undefined,
+    htreeLoader = undefined,
     class: className = '',
   }: Props = $props();
 
   let imageError = $state(false);
   let lastResetKey = '';
+
+  const unsubscribeHtreeLoader = subscribeHtreeImageLoader(() => {
+    if (isHtreeImageUrl(resolvedPicture)) imageError = false;
+  });
+  onDestroy(unsubscribeHtreeLoader);
 
   let resolvedPicture = $derived((picture ?? getProfilePicture(profile)).trim());
   let label = $derived(getProfileDisplayName(profile, pubkey, name, fallbackName));
@@ -84,6 +93,8 @@
     style={imageStyle}
     {imgProxy}
     {loadOriginalIfProxyFails}
+    authorPubkey={pubkey || undefined}
+    {htreeLoader}
     onError={() => (imageError = true)}
   />
 {:else}

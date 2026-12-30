@@ -115,6 +115,12 @@ import {
 } from "@iris/svelte-ui/authInput";
 import { normalizeIdentityCreateRequest } from "@iris/svelte-ui/identityRecovery";
 import {
+    htreeImageThumbBucketPx,
+    isHtreeImageUrl,
+    sanitizeHtreeImageUrl,
+    setHtreeImageLoader,
+} from "@iris/svelte-ui/htreeImage";
+import {
     buildSharedLoginFramePolicy,
     createSharedLoginAppHelper,
     DEFAULT_SHARED_LOGIN_BRIDGE_PATH,
@@ -282,7 +288,11 @@ if (resolveLightningEndpoint({ lud16: "alice@example.com" }) !== "https://exampl
     || !containsSecretKey("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9")
     || validateProfileNameInput("Alice") !== null
     || classifyImmediateKeyInput("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9") !== "secret"
-    || normalizeIdentityCreateRequest({ name: "Alice" }).name !== "Alice") {
+    || normalizeIdentityCreateRequest({ name: "Alice" }).name !== "Alice"
+    || !isHtreeImageUrl("htree://nhash1qqsyf9e9lzwa60evkuewc8rxygfcquv7uq2ye4ezdg8mpaq7wxff24q9yyq4u0fc9k6dmq74n2jhgfun444hjq6qn6r9eqauh32gx5zf7ppmc9gufux7q/pic.png")
+    || sanitizeHtreeImageUrl("htree://nhash1qqsyf9e9lzwa60evkuewc8rxygfcquv7uq2ye4ezdg8mpaq7wxff24q9yyq4u0fc9k6dmq74n2jhgfun444hjq6qn6r9eqauh32gx5zf7ppmc9gufux7q/bad.svg") !== ""
+    || htreeImageThumbBucketPx(48, 48, 2) !== 128
+    || typeof setHtreeImageLoader !== "function") {
     throw new Error("svelte-ui tips/qrSvg/authInput TS mismatch");
 }
 if (typeof createDenyProxy !== "function" || typeof createIsolatedBrowserFixture !== "function"
@@ -324,6 +334,7 @@ import { encodeQrSvgPath } from "@iris/svelte-ui/qrSvg";
 import { sanitizeSafeHref } from "@iris/svelte-ui/safeHref";
 import { classifyImmediateKeyInput, containsSecretKey } from "@iris/svelte-ui/authInput";
 import { normalizeIdentityCreateRequest } from "@iris/svelte-ui/identityRecovery";
+import { htreeImageThumbBucketPx, isHtreeImageUrl, sanitizeHtreeImageUrl } from "@iris/svelte-ui/htreeImage";
 
 const values = new Map();
 const store = createContactMemoryStore({
@@ -381,7 +392,10 @@ if (!runtimePoll || tallyPollResponses(runtimePoll, []).options.length !== 2
     || !encodeQrSvgPath("LIGHTNING:LNBC210N1EXAMPLE")?.path.startsWith("M")
     || !containsSecretKey("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9")
     || classifyImmediateKeyInput("nsec14w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s5l3rd9") !== "secret"
-    || normalizeIdentityCreateRequest({ name: "Bob" }).name !== "Bob") {
+    || normalizeIdentityCreateRequest({ name: "Bob" }).name !== "Bob"
+    || !isHtreeImageUrl("htree://nhash1qqsyf9e9lzwa60evkuewc8rxygfcquv7uq2ye4ezdg8mpaq7wxff24q9yyq4u0fc9k6dmq74n2jhgfun444hjq6qn6r9eqauh32gx5zf7ppmc9gufux7q/pic.png")
+    || sanitizeHtreeImageUrl("htree://nhash1qqsyf9e9lzwa60evkuewc8rxygfcquv7uq2ye4ezdg8mpaq7wxff24q9yyq4u0fc9k6dmq74n2jhgfun444hjq6qn6r9eqauh32gx5zf7ppmc9gufux7q/bad.svg") !== ""
+    || htreeImageThumbBucketPx(48, 48, 2) !== 128) {
     throw new Error("nostr-content/svelte-ui new modules runtime mismatch");
 }
 `,

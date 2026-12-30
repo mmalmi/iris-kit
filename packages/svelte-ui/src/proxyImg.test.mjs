@@ -19,9 +19,11 @@ test('Avatar delegates remote image handling to ProxyImg', () => {
   assert.doesNotMatch(avatarSource, /<img[\s>]/);
 });
 
-test('ProxyImg resolves proxied URLs and can fall back to originals', () => {
+test('ProxyImg resolves proxied URLs, htree:// images, and can fall back to originals', () => {
   assert.match(proxyImgSource, /getCachedImgProxyUrl/);
   assert.match(proxyImgSource, /resolveImgProxyUrl/);
+  assert.match(proxyImgSource, /resolveHtreeImageUrl/);
+  assert.match(proxyImgSource, /isHtreeImageUrl/);
   assert.match(proxyImgSource, /loadOriginalIfProxyFails/);
   assert.match(proxyImgSource, /onProxyFailed/);
 });

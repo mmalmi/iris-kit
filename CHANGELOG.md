@@ -1,5 +1,9 @@
 # Changelog
 
+## runtime-v0.2.66
+
+- Release `@iris/svelte-ui` 0.4.3. Add `htree://` and `nhash://` raster image support (`@iris/svelte-ui/htreeImage`) with pluggable Hashtree byte loading, magic-byte MIME validation, canvas downscaling into Retina buckets (`128 / 256 / 512px`), and a byte-bounded RAM + IndexedDB shrunk-thumbnail LRU cache wired directly into `ProxyImg.svelte` and `Avatar.svelte`.
+
 ## runtime-v0.2.65
 
 - Release `@iris/svelte-ui` 0.4.2. Tip invoice checks require the original description string. Receipt consumers must supply the recipient's verified provider key.
