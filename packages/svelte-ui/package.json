@@ -1,6 +1,6 @@
 {
   "name": "@iris/svelte-ui",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -95,6 +95,7 @@
       "default": "./src/clipboard.ts"
     },
     "./htreeImage": {
+      "svelte": "./src/htreeImage.ts",
       "types": "./src/htreeImage.ts",
       "default": "./dist/htreeImage.js"
     },

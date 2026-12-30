@@ -91,12 +91,32 @@ interface StoredIdbThumb {
   lastAccess: number;
 }
 
-let defaultLoader: HtreeImageLoader | null = null;
-const loaderListeners = new Set<() => void>();
-const ramCache = new Map<string, CachedRamEntry>();
-const inFlight = new Map<string, Promise<string | null>>();
-let ramBytes = 0;
-let thumbDbPromise: Promise<IDBDatabase | null> | undefined;
+interface HtreeImageSharedState {
+  defaultLoader: HtreeImageLoader | null;
+  loaderListeners: Set<() => void>;
+  ramCache: Map<string, CachedRamEntry>;
+  inFlight: Map<string, Promise<string | null>>;
+  ramBytes: number;
+  thumbDbPromise: Promise<IDBDatabase | null> | undefined;
+}
+
+const SHARED_STATE_SYMBOL = Symbol.for('iris.svelte-ui.htreeImage.v1');
+const sharedState: HtreeImageSharedState = (() => {
+  const g = globalThis as Record<symbol, HtreeImageSharedState | undefined>;
+  let existing = g[SHARED_STATE_SYMBOL];
+  if (!existing) {
+    existing = {
+      defaultLoader: null,
+      loaderListeners: new Set(),
+      ramCache: new Map(),
+      inFlight: new Map(),
+      ramBytes: 0,
+      thumbDbPromise: undefined,
+    };
+    g[SHARED_STATE_SYMBOL] = existing;
+  }
+  return existing;
+})();
 
 export function isHtreeImageUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
@@ -258,8 +278,8 @@ export function htreeImageThumbBucketPx(width?: number, height?: number, dpr = 2
 
 /** Register the app's default Hashtree image loader used by `Avatar` and `ProxyImg`. */
 export function setHtreeImageLoader(loader: HtreeImageLoader | null): void {
-  defaultLoader = loader;
-  for (const listener of loaderListeners) {
+  sharedState.defaultLoader = loader;
+  for (const listener of sharedState.loaderListeners) {
     try {
       listener();
     } catch {
@@ -269,19 +289,19 @@ export function setHtreeImageLoader(loader: HtreeImageLoader | null): void {
 }
 
 export function getHtreeImageLoader(): HtreeImageLoader | null {
-  return defaultLoader;
+  return sharedState.defaultLoader;
 }
 
 export function subscribeHtreeImageLoader(listener: () => void): () => void {
-  loaderListeners.add(listener);
+  sharedState.loaderListeners.add(listener);
   return () => {
-    loaderListeners.delete(listener);
+    sharedState.loaderListeners.delete(listener);
   };
 }
 
 function openThumbDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return (thumbDbPromise ??= new Promise<IDBDatabase | null>((resolve) => {
+  return (sharedState.thumbDbPromise ??= new Promise<IDBDatabase | null>((resolve) => {
     try {
       const req = indexedDB.open(THUMB_DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -442,38 +462,38 @@ async function shrinkRasterImageBytes(
 }
 
 function storeRamEntry(key: string, bytes: Uint8Array, mime: string): string {
-  const existing = ramCache.get(key);
+  const existing = sharedState.ramCache.get(key);
   if (existing) {
-    ramCache.delete(key);
-    ramCache.set(key, existing);
+    sharedState.ramCache.delete(key);
+    sharedState.ramCache.set(key, existing);
     return existing.url;
   }
   const buf = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buf).set(bytes);
   const url = URL.createObjectURL(new Blob([buf], { type: mime }));
   while (
-    (ramCache.size >= MAX_RAM_ENTRIES || ramBytes + bytes.byteLength > MAX_RAM_BYTES)
-    && ramCache.size > 0
+    (sharedState.ramCache.size >= MAX_RAM_ENTRIES || sharedState.ramBytes + bytes.byteLength > MAX_RAM_BYTES)
+    && sharedState.ramCache.size > 0
   ) {
-    const oldestKey = ramCache.keys().next().value;
+    const oldestKey = sharedState.ramCache.keys().next().value;
     if (oldestKey === undefined) break;
-    const oldest = ramCache.get(oldestKey)!;
-    ramCache.delete(oldestKey);
-    ramBytes = Math.max(0, ramBytes - oldest.bytes);
+    const oldest = sharedState.ramCache.get(oldestKey)!;
+    sharedState.ramCache.delete(oldestKey);
+    sharedState.ramBytes = Math.max(0, sharedState.ramBytes - oldest.bytes);
     if (oldest.url.startsWith('blob:')) URL.revokeObjectURL(oldest.url);
   }
-  ramCache.set(key, { url, bytes: bytes.byteLength });
-  ramBytes += bytes.byteLength;
+  sharedState.ramCache.set(key, { url, bytes: bytes.byteLength });
+  sharedState.ramBytes += bytes.byteLength;
   return url;
 }
 
 export function clearHtreeImageCache(): void {
-  for (const entry of ramCache.values()) {
+  for (const entry of sharedState.ramCache.values()) {
     if (entry.url.startsWith('blob:')) URL.revokeObjectURL(entry.url);
   }
-  ramCache.clear();
-  inFlight.clear();
-  ramBytes = 0;
+  sharedState.ramCache.clear();
+  sharedState.inFlight.clear();
+  sharedState.ramBytes = 0;
 }
 
 export function getCachedHtreeImageUrl(
@@ -484,10 +504,10 @@ export function getCachedHtreeImageUrl(
   if (!parsed) return null;
   const bucket = htreeImageThumbBucketPx(options?.width, options?.height, options?.dpr);
   const key = `${parsed.canonical}|${bucket}`;
-  const hit = ramCache.get(key);
+  const hit = sharedState.ramCache.get(key);
   if (!hit) return null;
-  ramCache.delete(key);
-  ramCache.set(key, hit);
+  sharedState.ramCache.delete(key);
+  sharedState.ramCache.set(key, hit);
   return hit.url;
 }
 
@@ -501,17 +521,17 @@ export function resolveHtreeImageUrl(
   const bucket = htreeImageThumbBucketPx(options.width, options.height, options.dpr);
   const key = `${parsed.canonical}|${bucket}`;
 
-  const ramHit = ramCache.get(key);
+  const ramHit = sharedState.ramCache.get(key);
   if (ramHit) {
-    ramCache.delete(key);
-    ramCache.set(key, ramHit);
+    sharedState.ramCache.delete(key);
+    sharedState.ramCache.set(key, ramHit);
     return Promise.resolve(ramHit.url);
   }
 
-  const active = inFlight.get(key);
+  const active = sharedState.inFlight.get(key);
   if (active) return active;
 
-  const loader = options.loader !== undefined ? options.loader : defaultLoader;
+  const loader = options.loader !== undefined ? options.loader : sharedState.defaultLoader;
   const useIdb = options.useIndexedDb !== false;
   const maxBytes = options.maxBytes ?? MAX_HTREE_IMAGE_BYTES;
 
@@ -539,9 +559,9 @@ export function resolveHtreeImageUrl(
     return storeRamEntry(key, shrunk.bytes, shrunk.mime);
   })();
 
-  inFlight.set(key, promise);
+  sharedState.inFlight.set(key, promise);
   void promise.finally(() => {
-    if (inFlight.get(key) === promise) inFlight.delete(key);
+    if (sharedState.inFlight.get(key) === promise) sharedState.inFlight.delete(key);
   });
   return promise;
 }

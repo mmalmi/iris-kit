@@ -1,5 +1,9 @@
 # Changelog
 
+## runtime-v0.2.67
+
+- Release `@iris/svelte-ui` 0.4.4. Add `"svelte"` subpath export condition and `Symbol.for`-backed singleton state for `@iris/svelte-ui/htreeImage` so Svelte/Vite bundlers share the exact same registered Hashtree loader and shrunk-thumbnail LRU cache with `ProxyImg.svelte` and `Avatar.svelte`.
+
 ## runtime-v0.2.66
 
 - Release `@iris/svelte-ui` 0.4.3. Add `htree://` and `nhash://` raster image support (`@iris/svelte-ui/htreeImage`) with pluggable Hashtree byte loading, magic-byte MIME validation, canvas downscaling into Retina buckets (`128 / 256 / 512px`), and a byte-bounded RAM + IndexedDB shrunk-thumbnail LRU cache wired directly into `ProxyImg.svelte` and `Avatar.svelte`.
